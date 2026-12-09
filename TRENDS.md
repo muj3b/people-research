@@ -24,6 +24,21 @@ If the CLI route is unavailable, open the same original public post through a si
 
 The CLI identifies these as **supplied browser observations**, not independent revalidation. Only use that route label for data read on the matching original page. Use `null` for unknown counts/dates; don't guess to make a ranking. Use the same route and region across samples when comparing them.
 
+## Optional TikTok slideshow discovery fallback
+
+For slideshow-only discovery, first try public topic or hashtag search and the native Photos filter if it is visible. Only promote matching public TikTok `/photo/` posts as leads; if Photos is unavailable, filter original links found by other public routes.
+
+If you already have TikTok Photo search pages from [Rahul Singh’s UGC Kit](https://github.com/suparahul/ugckit) (`searches/photo.<keyword>.p<N>.json`, with an `item_list`), you can import them locally instead of starting discovery over:
+
+```sh
+node scripts/people-research.js import-tiktok-photo \
+  --photo-export ./searches/photo.my-topic.p0.json \
+  --photo-export ./searches/photo.my-topic.p1.json > slideshow-leads.txt
+node scripts/people-research.js trends --sources tiktok --file slideshow-leads.txt --days 30 --sort views
+```
+
+The importer reads up to 20 pages per run and emits only deduplicated public-post **candidate permalinks**, not signed image URLs, captions, export dates, or metrics. If you have over 100 unique links, split the output into batches of at most 100 for `trends`. Verify availability, subject, original publish date and metrics there; use the native carousel or `slides --url` to inspect ordered slides. Imported results don't count as reviewed evidence by themselves, and relevance ordering is not recency. No export handy? Keep using the public routes above. The upstream export workflow can cost money; this skill does not call Monid or TikHub, need a key, or buy anything.
+
 ## Same date window across social platforms
 
 ```sh

@@ -52,6 +52,8 @@ Give your agent a link or a question. For deep research it aims to read **50+ re
 
 [Full skill](SKILL.md) · [Research Desk and markets](RESEARCH_DESK.md) · [Setup prompt](SETUP_PROMPT.md)
 
+**Already have slideshow search results?** [Import existing UGC Kit Photo exports](TRENDS.md#optional-tiktok-slideshow-discovery-fallback) as TikTok leads. People Research won’t call the paid provider or ask for a key.
+
 ## Find this repo by searching
 
 free people research, free social media research, social media comment research, video transcript research, TikTok comment research, YouTube transcript research, Reddit research, free AI research skill, AI agent research tool, people research skill, open source research agent, no API key research, no login research tool
