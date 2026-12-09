@@ -17,6 +17,8 @@ Set up People Research from https://github.com/muj3b/people-research. Read SKILL
 
 Do the setup yourself. Use free public routes only: no new accounts, saved cookies, API keys, paid tools or trials. With a terminal, use a clean repo copy or main ZIP, run sh scripts/setup.sh --whisper and node scripts/people-research.js doctor --live. If needed, use the signed-out browser option in SKILL.md. Browser-only? Follow SKILL.md directly. If an old install lacks a feature, check current main without overwriting local edits. Don’t claim setup or live access without testing it.
 
+For deep research, aim to actually review 50+ distinct, relevant original posts across the applicable public socials and communities, not 50 search hits. Use the format, length, and scope I asked for. Go narrower if I ask; report the real count if access or relevant material runs short.
+
 On research jobs, read original public posts, comments, timed speech and ordered slides when available; cite links and timestamps. For trends on any social platform, verify the original publish dates and sort the verified sample, not the first relevance hits. Try a documented public alternate route on a miss; report any remaining gaps. Keep quotes and market data separate from opinion. Follow SKILL.md for the full workflow.
 
 Then give me a short receipt: what you set up, one verified live result, and any limits. Wait for my first question.
@@ -40,7 +42,7 @@ This compares workflows, not speed or completeness. No People Research meter, cr
 - **“What do owners regret about buying this?”** Start with Reddit threads, TikTok clips, and YouTube reviews. Read the actual comments and transcripts, link the receipts, and show where owners disagree.
 - **“What are people saying about NVDA before earnings?”** Pull the public discussion and the market snapshot. Keep claims, sentiment, and prices separate.
 
-A TikTok, a Reddit thread, an X post, a YouTube review, or a stock quote: give your agent a link or a question. It follows the public sources and comes back with a brief you can actually read.
+Give your agent a link or a question. For deep research it aims to read **50+ relevant original posts**, not just gather 50 links, and gives you the brief, table, or answer you asked for. It tells you the actual count if it comes up short. [How the count works.](DEEP_RESEARCH.md)
 
 **Built for the “mostly older posts” problem.** [Rahul’s Monid thread](https://x.com/rahul_singh07/status/2130370057268244920) spells it out: relevance isn’t recency. People Research checks original post dates, keeps undated hits aside, and ranks only the sample it could verify. [See the cross-platform trend workflow and CLI.](TRENDS.md)
 

@@ -20,6 +20,7 @@ const dashboard=require('./dashboard');
 const { trends, day } = require('./trends');
 const social = require('./social-trends');
 const lab = require('./market-lab');
+const depth = require('./deep-sample');
 const run = promisify(execFile);
 const bin = path.resolve(__dirname, '../.people-research/venv/bin');
 const yt = path.join(bin, 'yt-dlp');
@@ -272,9 +273,9 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -299,6 +300,18 @@ async function main() {
     if(command==='speakers')return json(kit.speakers(rows,await read(values.before)));
     if(command==='roll-chart')return json(kit.rollChart(rows));
     const report=kit.summary(rows);return values.format==='csv'?process.stdout.write(kit.csv(report.evidence)):json(report);
+  }
+  if(command==='deep-plan'||command==='deep-sample'){
+    const platforms=values.sources==='all'?social.SOCIAL:values.sources?[...new Set(values.sources.split(',').map(s=>s.trim()))]:social.DEFAULT;
+    if(platforms.some(s=>!social.SOCIAL.includes(s)))throw Error('unknown social platform');
+    const entity=values.entity?.trim();if(entity&&entity.length>160)throw Error('short entity name or primary handle required');
+    const settings={platforms,targetPosts:number(values.targetPosts,50,1000),entity,days:number(values.days,30,3650)};
+    if(command==='deep-plan'){
+      const q=values.query?.[0]?.trim();if(!q||q.length>250||/[\r\n]/.test(q)||values.query.length!==1)throw Error('use a single one-line --query');
+      return json(depth.deepPlan(q,settings));
+    }
+    const rows=await read(values.file);if(!Array.isArray(rows)||rows.length>3000)throw Error('limit to 3,000 observations');
+    return json(depth.deepSample(rows,settings));
   }
   if(['quote-check','curve','calendar','session','costs'].includes(command)){
     const input=values.file?await read(values.file):[];
