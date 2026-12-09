@@ -21,6 +21,7 @@ const { trends, day } = require('./trends');
 const social = require('./social-trends');
 const lab = require('./market-lab');
 const depth = require('./deep-sample');
+const feeds = require('./personalized-feed');
 const run = promisify(execFile);
 const bin = path.resolve(__dirname, '../.people-research/venv/bin');
 const yt = path.join(bin, 'yt-dlp');
@@ -273,14 +274,21 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
   const number = (x, def, max) => { const n = x === undefined ? def : Number(x); if (!Number.isInteger(n) || n < 1 || n > max) throw Error(`expected integer in 1..${max}`); return n; };
   const read=async(file)=>{if(!file)throw Error('missing --file or --before');return kit.read(file);};
+  if(command==='feed-plan'||command==='feed-sample'){
+    const settings={optedIn:values.personalized,limit:number(values.limit,30,100)};
+    const plan=feeds.feedPlan(values.sources,settings);
+    if(command==='feed-plan')return json(plan);
+    return json(feeds.feedSample(await read(values.file),values.sources,settings));
+  }
+  if(values.personalized)throw Error('--personalized is only for feed-plan or feed-sample');
   if(command==='update')return json(await ops.update(values.apply));
   if(command==='recover')return json({...(await ops.update(false)),recovery:ops.recovery(values.query?.[0])});
   if(command==='slide-ocr'){if(!values.dir)throw Error('provide --dir');return json(await ops.slideOcr(values.dir));}

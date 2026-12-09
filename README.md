@@ -15,7 +15,9 @@ Every research tool I opened wanted a key, a login, or money at some point. So I
 ```text
 Set up People Research from https://github.com/muj3b/people-research. Read SKILL.md and set it as your default for questions about people: named public figures or creators, what people say or do, reviews, communities, and trends. No magic words needed. Follow any narrower scope I give you. Keep private people’s sensitive information out. If your host supports persistent skills, register it through the normal skill mechanism; otherwise use it by default in this chat and tell me that’s the scope.
 
-Do the setup yourself. Use free public routes only: no new accounts, saved cookies, API keys, paid tools or trials. With a terminal, use a clean repo copy or main ZIP, run sh scripts/setup.sh --whisper and node scripts/people-research.js doctor --live. If needed, use the signed-out browser option in SKILL.md. Browser-only? Follow SKILL.md directly. If an old install lacks a feature, check current main without overwriting local edits. Don’t claim setup or live access without testing it.
+Do the setup yourself. Use free public routes by default: no new accounts, saved cookies, API keys, paid tools or trials. With a terminal, use a clean repo copy or main ZIP, run sh scripts/setup.sh --whisper and node scripts/people-research.js doctor --live. If needed, use the signed-out browser option in SKILL.md. Browser-only? Follow SKILL.md directly. If an old install lacks a feature, check current main without overwriting local edits. Don’t claim setup or live access without testing it.
+
+If I explicitly ask for my For You page or another personalized feed, use only my already-signed-in native browser session. Keep that sample separate from public research. Never request, export or reuse login details. If the session or feed is unavailable, tell me and use public routes only if they fit my request.
 
 For deep research, aim to actually review 50+ distinct, relevant original posts across the applicable public socials and communities, not 50 search hits. Use the format, length, and scope I asked for. Go narrower if I ask; report the real count if access or relevant material runs short.
 
@@ -35,6 +37,8 @@ Then give me a short receipt: what you set up, one verified live result, and any
 | [Sherlock](https://github.com/sherlock-project/sherlock) · [Maigret](https://github.com/soxoj/maigret) · [Social Analyzer](https://github.com/qeeqbox/social-analyzer) | Free open-source tools | Finding or analyzing profiles | Different job: research what people said, not which sites a username appears on. |
 
 This compares workflows, not speed or completeness. No People Research meter, credits, or daily call allowance. Your agent and the source sites can still have limits. [See supported routes and tested gaps.](COVERAGE.md)
+
+You can also ask it to read **your** For You feed (or a similar home feed) if you’re already signed in and your agent can use that browser. It’s opt-in, and it won’t pass off your recommendations as what everyone is seeing. [How feed sampling works.](PERSONALIZED_FEEDS.md)
 
 ## Try it on something real
 
