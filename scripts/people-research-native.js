@@ -1,265 +1,111 @@
 #!/usr/bin/env node
-/**
- * people-research-native.js
- * Dependency-free (Node builtins only) native discovery probes for the
- * people-research skill. Text-only. No credentials. No paid APIs.
- *
- * Usage:
- *   node people-research-native.js --self-test            # offline fixture tests
- *   node people-research-native.js --smoke --query "text"  # bounded live probes:
- *       Bluesky, Hacker News, Reddit RSS, TikTok search
- *
- * Smoke output: JSON { query, sources: { <source>: { status, count, items[] } } }
- * Item schema: { source, id, url, date, title, query, status }
- * Source status: verified | partial | blocked | rate_limited
- */
+/* people-research-native.js: dependency-free, bounded public-source collectors. */
+(function(root){
 'use strict';
-const https = require('https');
-const http = require('http');
-const { URL } = require('url');
-
-const UA = 'people-research-skill/1.0 (bounded smoke probe; contact: none)';
-
-/* ---------------- HTTP helper ---------------- */
-function fetchText(rawUrl, { headers = {}, timeoutMs = 15000, maxRedirects = 3 } = {}) {
-  return new Promise((resolve, reject) => {
-    let url;
-    try { url = new URL(rawUrl); } catch (e) { return reject(new Error('bad url: ' + rawUrl)); }
-    const lib = url.protocol === 'https:' ? https : http;
-    const req = lib.request(url, {
-      method: 'GET',
-      headers: { 'User-Agent': UA, 'Accept': '*/*', ...headers },
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
-        res.resume();
-        fetchText(new URL(res.headers.location, url).toString(), { headers, timeoutMs, maxRedirects: maxRedirects - 1 })
-          .then(resolve, reject);
-        return;
-      }
-      let data = '';
-      res.on('data', (c) => {
-        data += c;
-        if (data.length > 5_000_000) { req.destroy(); reject(new Error('response too large')); }
-      });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
-    });
-    req.on('error', reject);
-    req.setTimeout(timeoutMs, () => { req.destroy(new Error('timeout after ' + timeoutMs + 'ms')); });
-    req.end();
-  });
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const str=v=>v==null?'':String(v);
+const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+const now=()=>new Date().toISOString();
+const TRACK=['utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_id','fbclid','gclid','gclsrc','ttclid','igshid','mc_cid','mc_eid','ref','ref_src'];
+function canonicalUrl(s){try{const u=new URL(s);u.hash='';for(const k of [...u.searchParams.keys()])if(TRACK.includes(k.toLowerCase())||k.toLowerCase().startsWith('utm_'))u.searchParams.delete(k);return u.toString().replace(/\/$/,'')}catch{return str(s).trim()}}
+function hostOf(u){try{return new URL(u).host.toLowerCase()}catch{return 'invalid'}}
+function extractYoutubeId(s){try{const u=new URL(s),h=u.hostname.toLowerCase();if(h==='youtu.be')return u.pathname.split('/').filter(Boolean)[0]||null;if(h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtube-nocookie.com'||h.endsWith('.youtube-nocookie.com')){const v=u.searchParams.get('v');if(v)return v;const m=u.pathname.match(/\/(?:shorts|embed|live|v)\/([^/?#]+)/);return m?m[1]:null}}catch{}return null}
+function extractTiktokId(s){try{const u=new URL(s),h=u.hostname.toLowerCase();if(h!=='tiktok.com'&&!h.endsWith('.tiktok.com'))return null;const m=u.pathname.match(/\/(?:@[^/]+\/)?(?:video|photo)\/(\d{10,25})(?:\/|$)/);return m?m[1]:null}catch{return null}}
+function extractIgShortcode(s){try{const u=new URL(s),h=u.hostname.toLowerCase();if(h!=='instagram.com'&&!h.endsWith('.instagram.com'))return null;const m=u.pathname.match(/\/(?:p|reel|reels|tv)\/([^/?#]+)/i);return m?m[1]:null}catch{return null}}
+function extractFbVideoId(s){try{const u=new URL(s),h=u.hostname.toLowerCase();if(h!=='facebook.com'&&!h.endsWith('.facebook.com')&&h!=='fb.com'&&!h.endsWith('.fb.com')&&h!=='fb.watch')return null;const v=u.searchParams.get('v');if(v)return v;const m=u.pathname.match(/\/(?:reel|videos|watch)\/([^/?#]+)/);return m&&/^\d+$/.test(m[1])?m[1]:null}catch{return null}}
+function inferPlatformFromUrl(s){try{const h=new URL(s).hostname.toLowerCase().replace(/^www\./,'');if(h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtu.be')return'youtube';if(h==='tiktok.com'||h.endsWith('.tiktok.com'))return'tiktok';if(h==='instagram.com'||h.endsWith('.instagram.com'))return'instagram';if(h==='facebook.com'||h.endsWith('.facebook.com')||h==='fb.watch')return'facebook';if(h==='reddit.com'||h.endsWith('.reddit.com'))return'reddit';if(h==='bsky.app')return'bluesky';if(h==='news.ycombinator.com'||h==='hn.algolia.com')return'hackernews'}catch{}return'unknown'}
+function canonicalDedupeKey(source,id,url){const p=str(source||inferPlatformFromUrl(url)).toLowerCase(),i=str(id);let v=null;if(p==='youtube')v=extractYoutubeId(url)||i;else if(p==='tiktok')v=extractTiktokId(url)||i;else if(p==='instagram')v=extractIgShortcode(url)||i;else if(p==='facebook')v=extractFbVideoId(url)||i;else if(i)return p+':'+i;return v?p+':'+v:(canonicalUrl(url)?p+':'+canonicalUrl(url):'')}
+function parseDateSafe(x){if(x==null||x==='')return null;const n=typeof x==='number'?(x<1e12?x*1000:x):Date.parse(x);return Number.isFinite(n)?new Date(n).toISOString():null}
+function candidate(x={}){const c={...x};c.source=str(x.source||'unknown');c.id=str(x.id);c.url=canonicalUrl(x.url||'');c.author=str(x.author);c.date=parseDateSafe(x.date);c.title=str(x.title);c.snippet=str(x.snippet??x.text??x.caption);c.query=str(x.query);c.retrievalStatus=x.retrievalStatus||'discovered';if(x.mediaKind)c.mediaKind=x.mediaKind;if(x.date==null||x.date==='')c.dateStatus='unknown';else if(!c.date)c.dateStatus='invalid';else c.dateStatus=x.dateStatus||'known';return c}
+function statusClass(s){if(s>=200&&s<300)return'ok';if(s===401||s===403)return'blocked';if(s===404)return'unavailable';if([408,425,429].includes(s))return'rate_limited';if(s>=500)return'upstream_error';return'error'}
+function retryAfterMs(headers,max=30000){let v='';try{v=headers?.get?headers.get('retry-after'):headers?.['retry-after']||headers?.['Retry-After']}catch{}if(!v)return 0;const n=Number(v),ms=Number.isFinite(n)?n*1000:Date.parse(v)-Date.now();return Number.isFinite(ms)?clamp(ms,0,max):0}
+const hostState=new Map();
+function configHost(url,cfg){const h=hostOf(url),nowT=Date.now(),min=Math.max(0,cfg.minDelayMs??250),st=hostState.get(h)||{next:0,failures:0,openUntil:0,queue:Promise.resolve()};if(st.openUntil>nowT)return Promise.reject(Object.assign(new Error('circuit_open'),{code:'CIRCUIT_OPEN',host:h}));const task=st.queue.then(async()=>{const wait=Math.max(0,st.next-Date.now());if(wait)await sleep(wait);if(st.openUntil>Date.now())throw Object.assign(new Error('circuit_open'),{code:'CIRCUIT_OPEN',host:h});st.next=Date.now()+min});st.queue=task.catch(()=>{});hostState.set(h,st);return task.then(()=>st)}
+function recordHost(url,ok,cfg){const st=hostState.get(hostOf(url));if(!st)return;if(ok){st.failures=0;st.openUntil=0}else{st.failures++;const threshold=cfg.circuitThreshold??5;if(st.failures>=threshold)st.openUntil=Date.now()+clamp(cfg.circuitMs??30000,1000,300000)}}
+const activeTimeouts=new WeakMap();
+async function fetchWithRetry(url,opts={},cfg={}){if(!safePublicHttps(url))throw Object.assign(Error('public_https_url_required'),{code:'UNSAFE_URL'});const attempts=clamp(cfg.attempts??3,1,8),base=clamp(cfg.baseDelayMs??500,0,30000),timeout=clamp(cfg.timeoutMs??15000,1,120000),fetcher=cfg.fetchImpl||root.fetch;if(typeof fetcher!=='function')throw Error('fetch_unavailable');let last;for(let i=0;i<attempts;i++){try{await configHost(url,cfg);const ctrl=typeof AbortController!=='undefined'?new AbortController():null;let timer,timeoutReject;const timeoutPromise=new Promise((_,reject)=>{timeoutReject=reject;timer=setTimeout(()=>{if(ctrl)ctrl.abort();reject(Object.assign(Error('timeout'),{code:'TIMEOUT'}))},timeout)});const headers={...(opts.headers||{})};if(!headers.accept&&!headers.Accept)headers.accept='*/*';if(!/reddit\.com$/i.test(hostOf(url))&&!headers['user-agent']&&!headers['User-Agent']&&cfg.userAgent)headers['user-agent']=cfg.userAgent;let r;try{r=await Promise.race([Promise.resolve().then(()=>fetcher(url,{redirect:'error',...opts,headers,...(ctrl?{signal:ctrl.signal}:{})})),timeoutPromise])}catch(e){clearTimeout(timer);last=e;recordHost(url,false,cfg);if(i===attempts-1)throw Object.assign(Error(e.code==='TIMEOUT'?'timeout':'fetch_failed'),{code:e.code==='TIMEOUT'?'TIMEOUT':'FETCH_FAILED',cause:e,attempts:i+1});await sleep(Math.min(30000,base*2**i));continue}if(r.url&&!safePublicHttps(r.url)){clearTimeout(timer);throw Object.assign(Error('unsafe_redirect'),{code:'UNSAFE_URL'});}recordHost(url,r.ok||![408,425,429,500,502,503,504].includes(r.status),cfg);const providerDelay=retryAfterMs(r.headers,Number.MAX_SAFE_INTEGER),defer=!r.ok&&(r.status===429||providerDelay>(cfg.maximumWaitMs??5000));if(defer){const state=hostState.get(hostOf(url));if(state)state.openUntil=Math.max(state.openUntil,Date.now()+(providerDelay||60000));}if(r.ok||defer||![408,425,429,500,502,503,504].includes(r.status)||i===attempts-1){if(cfg._strictAttempt&&r&&typeof r==='object')activeTimeouts.set(r,{timer,ctrl,timeoutPromise,started:Date.now(),attempts:i+1});else clearTimeout(timer);return r}clearTimeout(timer);last=Object.assign(Error('retryable_http_'+r.status),{code:'HTTP_'+r.status});const ra=retryAfterMs(r.headers,cfg.maxRetryAfterMs??30000);await sleep(ra||Math.min(30000,base*2**i))}catch(e){last=e;if(e.code==='CIRCUIT_OPEN'||i===attempts-1)throw e;await sleep(Math.min(30000,base*2**i))}}throw last||Error('fetch_failed')}
+async function request(url,kind='text',opts={},cfg={}){let r;const strictCfg={...cfg,_strictAttempt:true},started=Date.now();try{r=await fetchWithRetry(url,opts,strictCfg);const status=r.status,sc=statusClass(status),ctx=activeTimeouts.get(r),providerDelay=retryAfterMs(r.headers,Number.MAX_SAFE_INTEGER);const contentType=r.headers?.get?.('content-type')||'',declaredLength=Number(r.headers?.get?.('content-length')||0),subtitleLimit=Math.min(100000,cfg.maxSubtitleBytes??100000),captionSidecar=cfg.expectedTextFormat==='vtt'&&/(^|\.)tiktokcdn(?:-us|-eu)?\.com$/i.test(new URL(url).hostname)&&declaredLength>0&&declaredLength<=subtitleLimit;if(/^(?:video|audio|image)\//i.test(contentType)&&!captionSidecar){if(ctx){clearTimeout(ctx.timer);ctx.ctrl?.abort();activeTimeouts.delete(r);}return {ok:false,status,retrievalStatus:'unavailable',error:'unexpected_media_response',url,data:null,body:'',attempts:ctx?.attempts??1};}let body='';try{body=await Promise.race([r.text(),ctx?ctx.timeoutPromise:new Promise((_,reject)=>setTimeout(()=>reject(Object.assign(Error('body_timeout'),{code:'TIMEOUT'})),Math.max(1,(cfg.timeoutMs??15000)-(Date.now()-started))))])}catch(e){return{ok:false,status,statusClass:'upstream_error',retrievalStatus:'upstream_error',url,error:e.code||'body_read_failed',detail:str(e.message),data:null,body:'',attempts:ctx?.attempts??1}}finally{if(ctx){clearTimeout(ctx.timer);activeTimeouts.delete(r)}}if(cfg.expectedTextFormat==='vtt'&&(Buffer.byteLength(body,'utf8')>subtitleLimit||!/^\uFEFF?WEBVTT(?:\s|$)/.test(body)))return {ok:false,status,retrievalStatus:'unavailable',error:'invalid_or_oversized_vtt_sidecar',url,body:'',data:null,attempts:ctx?.attempts??1};const headers=r.headers;let data=null,jsonValid=false,parseError=null;if(kind==='json'){try{data=JSON.parse(body);jsonValid=true}catch{parseError='invalid_json_response'}}const empty=body.trim()==='';const challenge=detectChallenge(body,inferPlatformFromUrl(url)).challenged;const retrievalStatus=!r.ok?sc:challenge?'blocked':empty?'unindexed_or_empty':parseError?'unindexed_or_empty':'retrieved';return{ok:!!r.ok&&!challenge&&jsonValidOrText(kind,jsonValid,empty),status,statusClass:challenge?'blocked':sc,retrievalStatus,url,headers,data,body,bodyLen:body.length,retryAfterMs:providerDelay||null,nextAllowedAt:providerDelay?new Date(Date.now()+providerDelay).toISOString():null,error:!r.ok?'http_'+status:challenge?'challenge_detected':parseError?parseError:empty?'empty_response':null,attempts:ctx?.attempts??1}}catch(e){return{ok:false,status:0,statusClass:e.code==='CIRCUIT_OPEN'?'blocked':'upstream_error',retrievalStatus:e.code==='CIRCUIT_OPEN'?'blocked':'upstream_error',url,error:e.code||str(e.message)||'request_failed',data:null,body:'',attempts:e.attempts??1}}}
+function jsonValidOrText(kind,jsonValid,empty){return !empty&&(kind!=='json'||jsonValid)}
+const jsonRequest=(u,o,c)=>request(u,'json',o,c), textRequest=(u,o,c)=>request(u,'text',o,c);
+function dedupe(items){const seen=new Set(),out=[];for(const raw of items||[]){const c=candidate(raw),key=canonicalDedupeKey(c.source,c.id,c.url);if(!key||seen.has(key))continue;seen.add(key);out.push(c)}return out}
+function toJsonl(items){return(items||[]).map(x=>JSON.stringify(x)).join('\n')+((items||[]).length?'\n':'')}
+function fromJsonl(s){return str(s).split(/\r?\n/).filter(x=>x.trim()).map(x=>JSON.parse(x))}
+function mergeCached(a,b){return dedupe([...(a||[]),...(b||[])])}
+function tokens(s){return str(s).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(x=>x.length>1)}
+function jaccard(a,b){const A=new Set(tokens(a)),B=new Set(tokens(b));if(!A.size||!B.size)return 0;let n=0;for(const x of A)if(B.has(x))n++;return n/(A.size+B.size-n)}
+function nearDedupe(items,threshold=.82){const t=Number.isFinite(Number(threshold))?Number(threshold):.82,groups=[],out=[];for(const raw of items||[]){const c=candidate(raw),sig=[c.title,c.snippet].filter(Boolean).join(' || ');let group=groups.find(g=>g.members.some(m=>jaccard(sig,m.sig)>=t));if(!group){group={id:'near-'+(groups.length+1),members:[]};groups.push(group)}group.members.push({sig,identity:canonicalDedupeKey(c.source,c.id,c.url)});c.nearCopyGroup=group.id;out.push(c)}return out}
+function parseEngagementValue(x){const m=str(x).toLowerCase().replace(/,/g,'').match(/^(-?[\d.]+)\s*([kmb])?$/);if(!m)return 0;const mult={k:1e3,m:1e6,b:1e9};return Number(m[1])*(mult[m[2]]||1)}
+function rank(items,query='',limit=40,opts={}){const since=opts.since?Date.parse(opts.since):opts.allTime?NaN:Date.now()-30*864e5,authorFilter=str(opts.author||'').replace(/^@|^\/?u\//i,'').toLowerCase(),until=opts.until?Date.parse(opts.until):Infinity,scored=[];for(let i=0;i<(items||[]).length;i++){const c=candidate(items[i]);if(Number.isFinite(since)&&c.date&&Date.parse(c.date)<since)continue;if(c.date&&Date.parse(c.date)>until)continue;if(authorFilter&&str(c.author).replace(/^@|^\/?u\//i,'').toLowerCase()!==authorFilter)continue;const q=new Set(tokens(query)),words=new Set(tokens([c.title,c.snippet,c.author].join(' '))),rel=q.size?[...q].filter(t=>words.has(t)).length/q.size:.2,age=c.date?Math.max(0,(Date.now()-Date.parse(c.date))/864e5):30,rec=c.date?Math.exp(-age/30):.1,spec=Math.min(1,tokens(c.title+' '+c.snippet).length/60),eng=opts.useEngagement===true?Math.min(1,Math.log10(1+Object.values(c.engagement||{}).map(parseEngagementValue).reduce((a,b)=>a+b,0))/5)*.08:0;c.score=Number((rel*.58+rec*.25+spec*.17+eng).toFixed(6));c.rankDateStatus=c.date?'known':'unknown_retained';c._order=i;scored.push(c)}scored.sort((a,b)=>b.score-a.score||a._order-b._order);let chosen;if(opts.sourceDiversity===false)chosen=scored.slice(0,limit);else{const buckets=new Map();for(const c of scored){if(!buckets.has(c.source))buckets.set(c.source,[]);buckets.get(c.source).push(c)}chosen=[];while(chosen.length<limit){let moved=false;for(const list of buckets.values()){const x=list.shift();if(x){chosen.push(x);moved=true;if(chosen.length>=limit)break}}if(!moved)break}}return chosen.map(({_order,...x})=>x)}
+function stripHtml(s){return str(s).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1').replace(/<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/\s+/g,' ').trim()}
+function vttSeconds(s){const a=s.split(':').map(Number);if(a.some(x=>!Number.isFinite(x)||x<0)||a.at(-1)>=60||(a.length===3&&a[1]>=60))return NaN;return a.length===3?a[0]*3600+a[1]*60+a[2]:a.length===2?a[0]*60+a[1]:NaN}
+function parseVtt(vtt,keepSegments=false){const lines=str(vtt).replace(/\r/g,'').split('\n'),segs=[];let cue=null,skipBlock=false;function flush(){if(cue){const text=cue.lines.join(' ').replace(/<[^>]*>/g,'').replace(/&amp;/g,'&').replace(/\s+/g,' ').trim();const start=vttSeconds(cue.start),end=vttSeconds(cue.end);if(text&&Number.isFinite(start)&&Number.isFinite(end)&&end>=start)segs.push({start,end,startTimestamp:cue.start,endTimestamp:cue.end,text})}cue=null}for(const raw of lines){const line=raw.trim();if(!line){flush();skipBlock=false;continue}if(skipBlock)continue;if(/^(NOTE|STYLE|REGION)(?:\s|$)/i.test(line)){flush();skipBlock=true;continue}if(/^WEBVTT(?:\s|$)/i.test(line)){flush();continue}const m=line.match(/^(\d{2,}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})\s+-->\s+(\d{2,}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})(?:\s+.*)?$/);if(m){flush();cue={start:m[1],end:m[2],lines:[]};continue}if(/^\d+$/.test(line)&&!cue)continue;if(cue)cue.lines.push(line)}flush();return keepSegments?{text:segs.map(s=>s.text).join(' ').replace(/\s+/g,' ').trim(),segments:segs}:segs.map(s=>s.text).join(' ').replace(/\s+/g,' ').trim()}
+function mediaKindFromUrl(s){return /\/photo\//i.test(str(s))?'image':/\/(?:video|reel|watch|shorts)\//i.test(str(s))?'video':'unknown'}
+function safelyJson(s){try{return JSON.parse(s)}catch{return null}}
+function jsonObjectAt(s,start){let i=start;while(i<s.length&&/\s/.test(s[i]))i++;if(s[i]!=='{')return null;const begin=i;let depth=0,string=false,escape=false;for(;i<s.length;i++){const c=s[i];if(string){if(escape)escape=false;else if(c==='\\')escape=true;else if(c==='"')string=false;continue}if(c==='"'){string=true;continue}if(c==='{')depth++;else if(c==='}'&&--depth===0)return safelyJson(s.slice(begin,i+1))}return null}
+function extractJsonScripts(html){const out=[];const re=/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;let m;while((m=re.exec(str(html)))){const id=(m[1].match(/\bid=["']([^"']+)["']/i)||[])[1]||'',type=(m[1].match(/\btype=["']([^"']+)["']/i)||[])[1]||'';if(/__UNIVERSAL_DATA_FOR_REHYDRATION__|SIGI_STATE/i.test(id))out.push({id,json:safelyJson(m[2]),priority:0});else if(/ld\+json/i.test(type))out.push({id:id||type,json:safelyJson(m[2]),priority:1})}return out.sort((a,b)=>a.priority-b.priority)}
+function parseTikTokHydration(html){const s=str(html),scripts=extractJsonScripts(s).filter(x=>x.priority===0);let data=null,label='';for(const x of scripts){if(x.json){data=x.json;label=x.id;break}}if(!data){const re=/window(?:\[['"](?:SIGI_STATE|__UNIVERSAL_DATA_FOR_REHYDRATION__)['"]\]|\.(?:SIGI_STATE|__UNIVERSAL_DATA_FOR_REHYDRATION__))\s*=\s*/i,m=s.match(re);if(m){data=jsonObjectAt(s,m.index+m[0].length);if(data)label='window_assignment'}}if(!data)return null;let item=data?.__DEFAULT_SCOPE__?.['webapp.video-detail']?.itemInfo?.itemStruct||data?.__DEFAULT_SCOPE__?.['webapp.photo-detail']?.itemInfo?.itemStruct||null;if(!item){const mods=data?.ItemModule;if(mods&&typeof mods==='object')item=Object.values(mods).find(x=>x&&typeof x==='object')||null}if(!item)return null;const video=item.video||{},subs=[...(Array.isArray(video.subtitleInfos)?video.subtitleInfos:[]),...(Array.isArray(item.captionInfos)?item.captionInfos:[]),...(Array.isArray(video.captionInfos)?video.captionInfos:[])].map(x=>({language:x.LanguageCodeName||x.LanguageCode||x.languageCode||x.Language||x.language||x.lang||'',url:x.Url||x.url||x.url_list?.[0]||'',format:x.Format||x.format||''})).filter(x=>x.url);const ip=item.imagePost||item.image_post_info||item.imagePostInfo;return{id:str(item.id||''),author:str(item.author?.uniqueId||item.author?.nickname||item.author||item.authorName||''),title:str(item.desc||''),date:parseDateSafe(item.createTime?Number(item.createTime):null),mediaKind:ip?'image':video.playAddr||video.downloadAddr?'video':'unknown',engagement:{...(item.stats||{})},subtitleInfos:subs,raw:item,hydration:/SIGI_STATE/i.test(label)?'SIGI_STATE':'UNIVERSAL_DATA'}}
+function parseTikTokImagePost(html){const m=parseTikTokHydration(html),ip=m?.raw?.imagePost||m?.raw?.image_post_info||m?.raw?.imagePostInfo;const images=Array.isArray(ip?.images)?ip.images:[];const slides=images.map((im,i)=>{const url=im?.display?.url_list?.[0]||im?.url_list?.[0]||im?.thumbnail?.url_list?.[0];return url?{index:i,url}:null}).filter(Boolean);return{id:m?.id||null,title:m?.title||'',date:m?.date||null,author:m?.author||'',slideCount:slides.length,slides,captionStatus:slides.length?'image_slides':'no_slide_images',rawAvailable:!!ip}}
+function parseLinks(html,base){const found=new Map();const re=/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi;let m;while((m=re.exec(str(html)))){try{const u=new URL(m[1],base);if(!/(^|\.)tiktok\.com$/i.test(u.hostname))continue;const id=extractTiktokId(u.href);if(!id)continue;const kind=/\/photo\//.test(u.pathname)?'image':'video';found.set(id,{id,kind,url:u.href,title:stripHtml(m[2])})}catch{}}for(const s of extractJsonScripts(html)){const walk=(v)=>{if(!v||typeof v!=='object')return;if(Array.isArray(v)){v.forEach(walk);return}for(const [k,x]of Object.entries(v)){if(typeof x==='string'&&/^(?:shareUrl|webVideoUrl|url)$/i.test(k)){try{const u=new URL(x,base),id=extractTiktokId(u.href);if(id&&/tiktok\.com$/i.test(u.hostname))found.set(id,{id,kind:/\/photo\//.test(u.pathname)?'image':'video',url:u.href,title:str(v.desc||v.title||'')})}catch{}}else if(x&&typeof x==='object')walk(x)}};walk(s.json)}return[...found.values()]}
+function detectChallenge(body,source){const html=str(body),visible=html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,' ').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,' '),title=(visible.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)||[])[1]||'',structural=/<(?:form|div|iframe)[^>]*(?:captcha|challenge|datadome|perimeterx|arkose|verify)/i.test(visible)||/id=["'][^"']*(?:captcha|challenge|verify)[^"']*["']/i.test(visible)||/class=["'][^"']*(?:captcha|challenge|verify)[^"']*["']/i.test(visible)||/^(?:just a moment|verify you are human|security check|captcha required)/i.test(stripHtml(title));return structural?{challenged:true,reason:'challenge_structure',hits:['challenge_structure']}:{challenged:false,reason:'',hits:[]}}
+async function tiktokSearch(query,cfg={}){const url='https://www.tiktok.com/search?q='+encodeURIComponent(query),p=await textRequest(url,{},cfg),challenge=detectChallenge(p.body,'tiktok').challenged;if(challenge)return{source:'tiktok',query,candidates:[],error:'challenge_detected',retrievalStatus:'blocked',status:p.status,attempts:p.attempts??1,partial:false};if(!p.ok)return{source:'tiktok',query,candidates:[],error:p.error,retrievalStatus:p.retrievalStatus,status:p.status,attempts:p.attempts??1,partial:false};const found=parseLinks(p.body,url).slice(0,cfg.limit??50);return{source:'tiktok',query,status:p.status,candidates:found.map(x=>candidate({...x,source:'tiktok',mediaKind:x.kind,query,retrievalStatus:'discovered'})),retrievalStatus:found.length?'retrieved':'unindexed_or_empty',error:found.length?null:'empty_response',partial:false,attempts:p.attempts??1}}
+function safePublicHttps(raw){try{const u=new URL(raw);if(u.protocol!=='https:'||u.username||u.password||u.port||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname))return false;for(const k of u.searchParams.keys())if(/^(?:access[_-]?token|refresh[_-]?token|msToken|auth|authorization|api[_-]?key|token|secret|password|session(?:id)?|cookie|code)$/i.test(k))return false;const h=u.hostname.toLowerCase().replace(/^\[|\]$/g,'');if(h==='localhost'||h.endsWith('.localhost')||h.endsWith('.local')||h.endsWith('.internal')||h==='127.0.0.1'||h==='::1'||/^10\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(h))return false;return true}catch{return false}}
+function captionLanguage(value){try{return Intl.getCanonicalLocales(str(value).replaceAll('_','-'))[0]?.toLowerCase()||''}catch{return str(value).toLowerCase()}}
+async function tiktokVideo(url,cfg={}){const p=await textRequest(url,{},cfg);if(!p.ok)return{source:'tiktok',url,status:p.status,retrievalStatus:p.retrievalStatus,metadata:null,transcript:null,segments:[],error:p.error,attempts:p.attempts??1};if(detectChallenge(p.body,'tiktok').challenged)return{source:'tiktok',url,status:p.status,retrievalStatus:'blocked',metadata:null,transcript:null,segments:[],error:'challenge_detected',attempts:p.attempts??1};const metadata=parseTikTokHydration(p.body);if(!metadata)return{source:'tiktok',url,status:p.status,retrievalStatus:'unindexed_or_empty',metadata:null,transcript:null,segments:[],error:'no_hydration',attempts:p.attempts??1};const wanted=captionLanguage(cfg.language||cfg.lang||'en'),preference=x=>{const lang=captionLanguage(x.language);return lang===wanted?3:lang.split('-')[0]===wanted.split('-')[0]?2:/^en(-|$)/i.test(lang)?1:0};const tracks=metadata.subtitleInfos.filter(x=>safePublicHttps(x.url)).sort((a,b)=>preference(b)-preference(a)||Number(/vtt/i.test(b.format))-Number(/vtt/i.test(a.format))).slice(0,3),trackResults=[];let transcript=null,segments=[],captionStatus='no_native_transcript';for(const sub of tracks){const v=await textRequest(sub.url,{},{...cfg,expectedTextFormat:'vtt'});const result={language:sub.language,status:v.status,statusClass:v.statusClass,retrievalStatus:v.retrievalStatus,error:v.error||null,attempts:v.attempts??1};trackResults.push(result);if(v.ok){const parsed=parseVtt(v.body,true);if(parsed.text){transcript=parsed.text;segments=parsed.segments;captionStatus='native_vtt';break}result.error='empty_vtt'}}if(tracks.length&&!transcript)captionStatus=trackResults.some(x=>x.error)?'caption_track_errors':'empty_vtt';return{source:'tiktok',url,status:p.status,retrievalStatus:'retrieved',id:metadata.id,metadata:{id:metadata.id,title:metadata.title,date:metadata.date,author:metadata.author,mediaKind:metadata.mediaKind,captionTrackCount:metadata.subtitleInfos.length},transcript,segments,provenance:captionStatus==='native_vtt'?'native_vtt':null,language:transcript?trackResults.at(-1)?.language:null,captionStatus,tracksTried:trackResults,attempts:(p.attempts??1)+trackResults.reduce((n,x)=>n+(x.attempts||1),0)}}
+function rssEntries(xml,query,limit){const entries=[];const chunks=str(xml).split(/<entry(?:\s[^>]*)?>/i).slice(1);for(const ch of chunks.slice(0,limit)){const tag=t=>{const m=ch.match(new RegExp('<'+t+'(?:\\s[^>]*)?>([\\s\\S]*?)</'+t+'>','i'));return m?stripHtml(m[1]):''};const link=ch.match(/<link\b[^>]*href=["']([^"']+)["']/i);const id=tag('id')||link?.[1]||'';entries.push(candidate({source:'reddit',id,url:link?.[1]||id,author:tag('name'),date:tag('updated')||tag('published'),title:tag('title'),snippet:tag('content'),query,retrievalStatus:'retrieved'}))}return entries}
+async function redditRss(query,cfg={}){const sub=str(cfg.subreddit||'').replace(/^r\//i,'').trim();if(sub&&!/^[A-Za-z0-9_]{1,21}$/.test(sub))return{source:'reddit',query,status:0,retrievalStatus:'error',candidates:[],error:'invalid_subreddit',attempts:0,partial:false};const rootUrl=sub?'https://www.reddit.com/r/'+sub:'https://www.reddit.com/search.rss',listing=sub&&cfg.listing==='new'&&!query,params=new URLSearchParams();if(listing){params.set('limit',String(clamp(cfg.limit??100,1,100)));if(cfg.after)params.set('after',cfg.after)}else{params.set('q',query+(cfg.author?' author:'+str(cfg.author).replace(/^@|^\/?u\//i,''):''));params.set('sort','new');params.set('type','link');params.set('limit',String(clamp(cfg.limit??100,1,100)));if(!cfg.since&&!cfg.until)params.set('t','month');if(sub)params.set('restrict_sr','1');if(cfg.after)params.set('after',cfg.after)}const url=rootUrl+(listing?'/new.rss':sub?'/search.rss':'')+'?'+params.toString(),r=await textRequest(url,{headers:{accept:'application/atom+xml'}},cfg),entries=r.ok?rssEntries(r.body,query,cfg.limit??100):[],nextLink=(()=>{const tags=r.body.match(/<link\b[^>]*>/gi)||[];for(const tag of tags){const rel=(tag.match(/\brel=["']([^"']+)["']/i)||[])[1]||'',href=(tag.match(/\bhref=["']([^"']+)["']/i)||[])[1]||'';if(rel==='next'&&href)return href}return''})();let nextAfter=null;try{nextAfter=new URL(nextLink,url).searchParams.get('after')}catch{}const validFeed=r.ok&&/<(?:feed|rss|channel)\b/i.test(r.body);return{source:'reddit',query,subreddit:sub||null,status:r.status,retrievalStatus:r.retrievalStatus,candidates:entries,error:r.error||(!validFeed?'invalid_feed':null),nextAfter,partial:!nextAfter||!!cfg.after||entries.length>=(cfg.limit??100),partialReason:nextAfter?null:'rss_cursor_unavailable',attempts:r.attempts??1}}
+async function collectNativePages(source,query,cfg={}){
+ const maxPages=clamp(cfg.pages??3,1,20),all=[],errors=[],seen=new Set();let cursor=cfg.cursor??cfg.after??null,page=cfg.page??0,pagesAttempted=0,pagesCompleted=0,attempts=0,partial=false,partialReason=null,hasMore=false;
+ if(cursor)seen.add(String(cursor));
+ for(let i=0;i<maxPages;i++){
+  const options={...cfg,limit:cfg.limit??50,cursor,after:cursor,page};pagesAttempted++;
+  const r=source==='hackernews'?await hnSearch(query,options):source==='bluesky'?await blueskySearch(query,options):await redditRss(query,options);attempts+=r.attempts||0;
+  if(r.error){errors.push({page,cursor,error:r.error,status:r.status});partial=true;break;}
+  pagesCompleted++;all.push(...(r.candidates||[]));
+  if(source==='hackernews'){hasMore=!!r.partial;page=(r.page??page)+1;if(!hasMore)break;}
+  else {const next=source==='bluesky'?r.cursor:r.nextAfter;hasMore=!!next;if(source==='reddit'&&r.partial){partial=true;partialReason=r.partialReason;}if(!next){cursor=null;break;}if(seen.has(String(next))){errors.push({error:'repeated_cursor',cursor:next});cursor=next;partial=true;break;}seen.add(String(next));cursor=next;}
+ }
+ if(hasMore&&pagesAttempted>=maxPages)partial=true;
+ const result={source,query,candidates:dedupe(all),pages:pagesAttempted,pagesAttempted,pagesCompleted,attempts,partial:partial||errors.length>0,partialReason,errors};
+ if(source==='hackernews')result.nextPage=page;else if(source==='reddit')result.nextAfter=cursor;else result.nextCursor=cursor;
+ return result;
 }
+async function collectRedditPages(query,cfg={}){return collectNativePages('reddit',query,{...cfg,pages:clamp(cfg.pages??3,1,10)})}
+async function hnSearch(query,cfg={}){const since=cfg.since??new Date(Date.now()-30*864e5).toISOString(),sinceSec=Math.floor(Date.parse(since)/1000),page=cfg.page??0,per=clamp(cfg.limit??50,1,100),tags=(cfg.includeComments?'(story,comment)':'story')+(cfg.author?',author_'+str(cfg.author):''),base='https://hn.algolia.com/api/v1/search_by_date',url=base+'?query='+encodeURIComponent(query)+'&tags='+encodeURIComponent(tags)+'&numericFilters='+encodeURIComponent('created_at_i>='+sinceSec+(cfg.until?',created_at_i<='+Math.floor(Date.parse(cfg.until)/1000):''))+'&hitsPerPage='+per+'&page='+page;const r=await jsonRequest(url,{},cfg);if(!r.ok||!Array.isArray(r.data?.hits)||r.data.hits.some(h=>!h||h.objectID==null))return {source:'hackernews',query,status:r.status,retrievalStatus:r.ok?'upstream_error':r.retrievalStatus,candidates:[],page,nbPages:0,error:r.error||'invalid_search_shape',attempts:r.attempts??1,partial:true};const hits=r.data.hits,candidates=hits.map(h=>{const id=str(h.objectID),isComment=h._tags?.includes('comment')||!!h.comment_text,permalink='https://news.ycombinator.com/item?id='+encodeURIComponent(id);return candidate({source:'hackernews',id,url:permalink,externalUrl:isComment?'':str(h.url||''),author:h.author,date:h.created_at,title:h.title||h.story_title||'',snippet:h.story_text||h.comment_text||h.title||'',query,kind:isComment?'comment':'story',...(cfg.includeEngagement===true?{engagement:{points:h.points||0,comments:h.num_comments||0}}:{}),retrievalStatus:'retrieved'})});return{source:'hackernews',query,status:r.status,retrievalStatus:r.retrievalStatus,candidates,page:r.data?.page??page,nbPages:r.data?.nbPages??0,estimatedTotalHits:r.data?.nbHits??0,since,partial:!!r.data?.nbPages&&page+1<r.data.nbPages,error:r.error||null,attempts:r.attempts??1}}
+async function hnItem(id,cfg={}){const r=await jsonRequest('https://hacker-news.firebaseio.com/v0/item/'+encodeURIComponent(id)+'.json',{},cfg);if(r.ok&&(!r.data||typeof r.data!=='object'))return {...r,ok:false,retrievalStatus:'unavailable',error:'item_missing'};return r;}
+async function hnCommentTree(id,cfg={}){if(cfg.includeComments!==true)throw Error('includeComments_required');const max=clamp(cfg.max??60,1,300),depthMax=clamp(cfg.depth??3,0,10),breadth=clamp(cfg.breadth??8,1,50),seen=new Set(),comments=[],errors=[];let attempts=0,prunedDepth=0,prunedBreadth=0,prunedMax=0;async function walk(n,d,parent){if(seen.has(String(n)))return;seen.add(String(n));if(comments.length>=max){prunedMax++;return}const r=await hnItem(n,cfg);attempts+=r.attempts??1;if(!r.ok||!r.data){errors.push({id:str(n),parentId:str(parent),status:r.status||0,error:r.error||'item_unavailable'});return}const x=r.data;if(x.deleted||x.dead)return;if(x.text){comments.push({id:str(x.id),url:'https://news.ycombinator.com/item?id='+encodeURIComponent(x.id),author:x.by||'',date:parseDateSafe(x.time),depth:d,parentId:str(parent),text:stripHtml(x.text)})}const kids=Array.isArray(x.kids)?x.kids:[];if(kids.length){if(d>=depthMax){prunedDepth+=kids.length;return}if(kids.length>breadth)prunedBreadth+=kids.length-breadth;for(const k of kids.slice(0,breadth)){if(comments.length>=max){prunedMax++;continue}await walk(k,d+1,x.id)}}}await walk(id,0,'');return{source:'hackernews',parentId:str(id),comments,commentCount:comments.length,attempts,errors,partial:!!(errors.length||prunedDepth||prunedBreadth||prunedMax),pruned:{depth:prunedDepth,breadth:prunedBreadth,max:prunedMax}}}
+async function blueskySearch(query,cfg={}){const base='https://public.api.bsky.app/xrpc/app.bsky.feed.',limit=clamp(cfg.limit??50,1,100);function build(method){const u=new URL(base+method);u.searchParams.set('q',query);u.searchParams.set('limit',String(limit));if(cfg.cursor)u.searchParams.set('cursor',cfg.cursor);u.searchParams.set('sort',cfg.sort||'latest');u.searchParams.set('since',cfg.since||new Date(Date.now()-30*864e5).toISOString());if(cfg.until)u.searchParams.set('until',cfg.until);if(cfg.author)u.searchParams.set('author',cfg.author);return u.toString()}let attempts=0,r=await jsonRequest(build('searchPosts'),{},cfg);attempts+=r.attempts||1;let method='searchPosts',nonstandardUnverifiedEmptyFallback=false;if((r.status===403||r.retrievalStatus==='blocked'||(r.ok&&!(r.data?.posts||[]).length&&cfg.allowLegacyUppercase===true))&&cfg.allowLegacyUppercase===true){if(r.ok&&!(r.data?.posts||[]).length)nonstandardUnverifiedEmptyFallback=true;r=await jsonRequest(build('SEARCHPOSTS'),{},cfg);attempts+=r.attempts||1;method='SEARCHPOSTS_explicit_legacy_fallback'}if(!r.ok||!Array.isArray(r.data?.posts)||r.data.posts.some(p=>typeof p?.uri!=='string'||!p.uri.startsWith('at://')))return {source:'bluesky',query,status:r.status,retrievalStatus:r.ok?'upstream_error':r.retrievalStatus,candidates:[],cursor:null,error:r.error||'invalid_search_shape',attempts,partial:true};const posts=r.data.posts;return{source:'bluesky',query,status:r.status,retrievalStatus:r.retrievalStatus,candidates:posts.map(p=>candidate({source:'bluesky',id:p.uri,url:'https://bsky.app/profile/'+(p.author?.handle||p.author?.did||str(p.uri).split('/')[2])+'/post/'+(str(p.uri).split('/').pop()||''),author:p.author?.handle||'',date:p.record?.createdAt,title:str(p.record?.text).slice(0,140),snippet:p.record?.text||'',query,retrievalStatus:'retrieved'})),cursor:r.data?.cursor||null,method,nonstandardUnverifiedEmptyFallback,error:r.error||null,attempts,partial:false}}
+async function blueskyThread(uri,cfg={}){return jsonRequest('https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri='+encodeURIComponent(uri)+'&depth='+clamp(cfg.depth??10,0,100),{},cfg)}
+async function blueskyAuthorFeed(actor,cfg={}){const u=new URL('https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed');u.searchParams.set('actor',actor);u.searchParams.set('limit',String(clamp(cfg.limit??50,1,100)));if(cfg.cursor)u.searchParams.set('cursor',cfg.cursor);const r=await jsonRequest(u.toString(),{},cfg),feed=Array.isArray(r.data?.feed)?r.data.feed.filter(f=>str(f.post?.author?.handle).toLowerCase()===str(actor).toLowerCase()||str(f.post?.author?.did)===str(actor)):[],candidates=feed.map(f=>{const p=f.post||{},uri=str(p.uri);return candidate({source:'bluesky',id:uri,url:'https://bsky.app/profile/'+(p.author?.handle||p.author?.did||actor)+'/post/'+uri.split('/').pop(),author:p.author?.handle||'',date:p.record?.createdAt,title:str(p.record?.text).slice(0,140),snippet:p.record?.text||'',retrievalStatus:'retrieved'})});return{source:'bluesky',actor,status:r.status,retrievalStatus:r.retrievalStatus,candidates,cursor:r.data?.cursor||null,attempts:r.attempts??1,error:r.error||(!Array.isArray(r.data?.feed)?'invalid_author_feed_shape':null)}}
+async function collectBlueskyPages(query,cfg={}){return collectNativePages('bluesky',query,cfg)}
+async function collectHnPages(query,cfg={}){return collectNativePages('hackernews',query,cfg)}
+function sha256(input){
+const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+const H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];const bytes=Array.from(Buffer.from(String(input),'utf8')),bits=bytes.length*8;bytes.push(128);while(bytes.length%64!==56)bytes.push(0);for(let i=7;i>=0;i--)bytes.push(i>=4?0:(bits>>>i*8)&255);const R=(x,n)=>(x>>>n)|(x<<(32-n));
+for(let off=0;off<bytes.length;off+=64){const w=new Array(64);for(let i=0;i<16;i++)w[i]=((bytes[off+4*i]<<24)|(bytes[off+4*i+1]<<16)|(bytes[off+4*i+2]<<8)|bytes[off+4*i+3])>>>0;for(let i=16;i<64;i++){const a=w[i-15],b=w[i-2],s0=R(a,7)^R(a,18)^(a>>>3),s1=R(b,17)^R(b,19)^(b>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;}let[a,b,c,d,e,f,g,h]=H;for(let i=0;i<64;i++){const t1=(h+(R(e,6)^R(e,11)^R(e,25))+((e&f)^(~e&g))+K[i]+w[i])>>>0,t2=((R(a,2)^R(a,13)^R(a,22))+((a&b)^(a&c)^(b&c)))>>>0;h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;}[a,b,c,d,e,f,g,h].forEach((v,i)=>H[i]=(H[i]+v)>>>0);}
+return H.map(v=>v.toString(16).padStart(8,'0')).join('');
+}
+function safeCacheKey(identity){const raw=str(identity);if(!raw||raw.length>10000||/(?:access[_-]?token|refresh[_-]?token|authorization|cookie|password|secret|api[_-]?key|\btoken)\s*[:=]/i.test(raw))throw Error('invalid_cache_identity');for(const match of raw.matchAll(/https?:\/\/[^\s|]+/g)){try{const u=new URL(match[0]);if(u.username||u.password)throw Error('credential_identity');for(const k of u.searchParams.keys())if(/token|auth|key|secret|password|session|cookie|signature/i.test(k))throw Error('credential_identity');}catch(_){throw Error('invalid_cache_identity');}}return sha256(raw)+'.jsonl'}
+const CACHE_FIELDS=['source','id','url','externalUrl','author','date','dateStatus','title','snippet','query','retrievalStatus','mediaKind','kind','score','rankDateStatus','nearCopyGroup','text','transcript','segments','provenance','retrievedAt'];
+function validPublicUrl(raw){try{const u=new URL(str(raw));if(u.protocol!=='https:'||u.username||u.password||u.port||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname))return false;for(const k of u.searchParams.keys())if(/^(?:access[_-]?token|refresh[_-]?token|msToken|auth|authorization|api[_-]?key|token|secret|password|session(?:id)?|cookie|code)$/i.test(k))return false;for(const k of u.searchParams.keys())if(/signature|^sig$|x-amz-|x-goog-|expires|^policy$/i.test(k))return false;const h=u.hostname.toLowerCase();if(h==='localhost'||h.endsWith('.local')||h==='127.0.0.1'||h==='::1'||/^10\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(h))return false;return true}catch{return false}}
+function isPublicRecord(x){if(!x||typeof x!=='object'||Array.isArray(x)||!str(x.source)||!str(x.id)||!validPublicUrl(x.url))return false;if(x.externalUrl&&!validPublicUrl(x.externalUrl))return false;const s=JSON.stringify(x);return !/(?:access[_-]?token|refresh[_-]?token|authorization|cookie|password|secret|api[_-]?key)\s*["']?\s*:/i.test(s)&&!/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/i.test(s)&&!/(?:access[_-]?token|refresh[_-]?token|\btoken|api[_-]?key|password|secret)\s*[:=]\s*[^\s,&]+/i.test(s)}
+function safeEvidenceRecord(x){if(!isPublicRecord(x))throw Error('invalid_public_record');const out={};for(const k of CACHE_FIELDS)if(x[k]!==undefined)out[k]=x[k];if(out.engagement&&typeof out.engagement==='object'){const e={};for(const[k,v]of Object.entries(out.engagement))if(typeof v==='number'&&Number.isFinite(v))e[k]=v;out.engagement=e}return candidate(out)}
+function safeCheckpointCursor(cursor){if(cursor==null)return true;const s=str(cursor);if(s.length>4096||/(?:access[_-]?token|refresh[_-]?token|authorization|cookie|password|secret|api[_-]?key)\s*[:=]/i.test(s)||/\bBearer\s+/i.test(s))return false;if(/^https?:\/\//i.test(s)&&!validPublicUrl(s))return false;return true}
+function cachePath(dir,identity){return dir.replace(/\/$/,'')+'/'+safeCacheKey(identity)}
+async function cacheReadState(fsLike,dir,identity,opts={}){const file=cachePath(dir,identity);try{const rows=fromJsonl(await fsLike.readFile(file,'utf8')),records=[];let checkpoint=null,writtenAt=null;for(const row of rows){if(row&&row._cacheType==='manifest'){writtenAt=parseDateSafe(row.writtenAt);continue}if(row&&row._cacheType==='checkpoint'){if(!safeCheckpointCursor(row.cursor??null))throw Error('unsafe_checkpoint');checkpoint={cursor:row.cursor??null,page:Number.isInteger(row.page)?row.page:0,updatedAt:row.updatedAt||null};continue}if(isPublicRecord(row))records.push(safeEvidenceRecord(row))}const ttl=Number(opts.ttlMs);if(Number.isFinite(ttl)&&ttl>=0&&(!writtenAt||Date.now()-Date.parse(writtenAt)<0||Date.now()-Date.parse(writtenAt)>ttl))return{records:[],checkpoint:null,expired:true,writtenAt};return{records,checkpoint,expired:false,writtenAt}}catch(e){if(e.code==='ENOENT')return{records:[],checkpoint:null,expired:false,writtenAt:null};throw e}}
+async function cacheRead(fsLike,dir,identity,opts={}){return(await cacheReadState(fsLike,dir,identity,opts)).records}
+async function cacheWrite(fsLike,dir,identity,records,opts={}){if(!Array.isArray(records))throw Error('records_array_required');const valid=records.map(safeEvidenceRecord),rows=valid.slice();rows.push({_cacheType:'manifest',writtenAt:now()});if(opts.cursor!=null){const cur=str(opts.cursor);if(!safeCheckpointCursor(cur))throw Error('unsafe_checkpoint');rows.push({_cacheType:'checkpoint',cursor:cur,page:Number.isInteger(opts.page)?opts.page:0,updatedAt:now()})}else if(Number.isInteger(opts.page))rows.push({_cacheType:'checkpoint',cursor:null,page:opts.page,updatedAt:now()});const file=cachePath(dir,identity),slash=file.lastIndexOf('/'),parent=file.slice(0,slash),tmp=file+'.tmp-'+Date.now()+'-'+Math.random().toString(36).slice(2);await fsLike.mkdir(parent,{recursive:true});try{await fsLike.writeFile(tmp,toJsonl(rows),'utf8');if(typeof fsLike.rename!=='function')throw Error('atomic_rename_unavailable');await fsLike.rename(tmp,file)}catch(e){try{await fsLike.unlink(tmp)}catch{}throw e}return{file,count:valid.length,checkpoint:opts.cursor??null}}
+async function resumeCollection(source,query,cfg={}){if(!cfg.fsLike||!cfg.cacheDir)throw Error('cache_fs_and_dir_required');const identity=[source,query,cfg.subreddit||'',cfg.author||'',cfg.since||'',cfg.until||'',cfg.includeComments===true?'comments':'posts',cfg.sort||''].join('|'),state=await cacheReadState(cfg.fsLike,cfg.cacheDir,identity,{ttlMs:cfg.cacheTtlMs}),prior=state.records,cp=state.checkpoint||{},options={...cfg};let result;if(source==='bluesky'){options.cursor=cp.cursor||null;result=await collectBlueskyPages(query,options)}else if(source==='reddit'){options.after=cp.cursor||null;result=await collectRedditPages(query,options)}else if(source==='hackernews'){options.page=cp.page||0;result=await collectHnPages(query,options)}else throw Error('unsupported_resume_source');const candidates=mergeCached(prior,result.candidates||[]),nextCursor=result.nextCursor??result.nextAfter??null,nextPage=source==='hackernews'?(result.nextPage??(options.page+(result.pagesCompleted||0))):0;await cacheWrite(cfg.fsLike,cfg.cacheDir,identity,candidates,{cursor:nextCursor,page:nextPage});return{...result,candidates,cacheCount:candidates.length,resumedFrom:{cursor:cp.cursor||null,page:cp.page||0},nextCursor:nextCursor??null,nextPage}}
+async function smoke(cfg={}){const query=cfg.query||'ai agents',opts={...cfg,limit:5,timeoutMs:cfg.timeoutMs??10000,attempts:cfg.attempts??1,minDelayMs:cfg.minDelayMs??0};const jobs=[['bluesky',()=>blueskySearch(query,opts)],['hackernews',()=>hnSearch(query,opts)],['reddit',()=>redditRss(query,opts)],['tiktok',()=>tiktokSearch(query,opts)]],settled=await Promise.allSettled(jobs.map(([,fn])=>fn())),results={};settled.forEach((x,i)=>{const key=jobs[i][0];results[key]=x.status==='fulfilled'?x.value:{source:key,query,candidates:[],error:str(x.reason?.message||x.reason),retrievalStatus:'upstream_error',attempts:opts.attempts}});return{schema:'people-research/smoke-v2',generatedAt:now(),query,totalSources:4,results}}
 
-/* ---------------- Normalization / dedupe ---------------- */
-const TRACKING_PARAMS = new Set([
-  'utm_source','utm_medium','utm_campaign','utm_term','utm_content','utm_id',
-  'si','spm','scid','fbclid','gclid','mc_cid','mc_eid','igshid',
-]);
-function canonicalUrl(raw) {
-  const u = new URL(raw);
-  u.hash = '';
-  u.hostname = u.hostname.toLowerCase().replace(/^www\./, '');
-  for (const p of [...u.searchParams.keys()]) {
-    if (TRACKING_PARAMS.has(p.toLowerCase())) u.searchParams.delete(p);
-  }
-  u.searchParams.sort();
-  let s = u.toString();
-  if (s.endsWith('?')) s = s.slice(0, -1);
-  return s;
-}
-function normalizeTitle(t) {
-  return (t || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
-}
-function dedupeItems(items) {
-  const seenUrl = new Set(), seenTitle = new Set(), out = [];
-  for (const it of items) {
-    let cu = '';
-    try { cu = canonicalUrl(it.url); } catch { cu = it.url; }
-    const nt = normalizeTitle(it.title);
-    if (seenUrl.has(cu)) continue;
-    if (nt && seenTitle.has(nt)) continue;
-    seenUrl.add(cu); if (nt) seenTitle.add(nt);
-    out.push({ ...it, url: cu });
-  }
-  return out;
-}
-function classifyHttpError(err, status) {
-  const msg = String((err && err.message) || status || '').toLowerCase();
-  if (status === 429 || msg.includes('429') || msg.includes('rate')) return 'rate_limited';
-  return 'blocked';
-}
-
-/* ---------------- Source probes ---------------- */
-async function probeBluesky(query, limit = 10) {
-  const paths = ['app.bsky.feed.searchPosts', 'app.bsky.feed.SEARCHPOSTS']; // fallback per skill note
-  let lastErr = null;
-  for (const p of paths) {
-    try {
-      const r = await fetchText(
-        `https://public.api.bsky.app/xrpc/${p}?q=${encodeURIComponent(query)}&limit=${limit}`,
-        { headers: { 'Accept': 'application/json' } }
-      );
-      if (r.status !== 200) { lastErr = new Error('http ' + r.status); continue; }
-      const j = JSON.parse(r.body);
-      const items = (j.posts || []).map((post) => {
-        const rec = post.record || {};
-        const uri = post.uri || '';
-        const m = uri.match(/\/([^/]+)$/);
-        return {
-          source: 'bluesky', id: m ? m[1] : uri,
-          url: `https://bsky.app/profile/${(post.author || {}).handle}/post/${m ? m[1] : ''}`,
-          date: rec.createdAt || null,
-          title: (rec.text || '').slice(0, 220),
-          query, status: 'verified',
-        };
-      });
-      return { status: 'verified', count: items.length, items, cursor: j.cursor || null, path: p };
-    } catch (e) { lastErr = e; }
-  }
-  return { status: classifyHttpError(lastErr), count: 0, items: [], error: String(lastErr && lastErr.message) };
-}
-
-async function probeHN(query, limit = 10, page = 0) {
-  try {
-    const r = await fetchText(
-      `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=${limit}&page=${page}`,
-      { headers: { 'Accept': 'application/json' } }
-    );
-    if (r.status !== 200) throw new Error('http ' + r.status);
-    const j = JSON.parse(r.body);
-    const items = (j.hits || []).map((h) => ({
-      source: 'hackernews', id: String(h.objectID),
-      url: `https://news.ycombinator.com/item?id=${h.objectID}`,
-      date: h.created_at || null,
-      title: h.title || '',
-      query, status: 'verified',
-      meta: { points: h.points, comments: h.num_comments, author: h.author },
-    }));
-    return { status: 'verified', count: items.length, items, page, nbPages: j.nbPages };
-  } catch (e) {
-    return { status: classifyHttpError(e), count: 0, items: [], error: String(e.message) };
-  }
-}
-
-function parseRedditRss(xml, query) {
-  const items = [];
-  const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) || [];
-  for (const e of entries) {
-    const title = (e.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '';
-    const link = (e.match(/<link[^>]*href="([^"]+)"/) || [])[1] || '';
-    const updated = (e.match(/<updated>([^<]+)<\/updated>/) || [])[1] || null;
-    const author = (e.match(/<author>\s*<name>([^<]*)<\/name>/) || [])[1] || '';
-    const clean = title.replace(/<!\[CDATA\[|\]\]>/g, '').trim();
-    if (!link) continue;
-    items.push({
-      source: 'reddit', id: link, url: link.replace(/&amp;/g, '&'),
-      date: updated, title: clean, query, status: 'verified', meta: { author },
-    });
-  }
-  return items;
-}
-async function probeReddit(query, limit = 10) {
-  try {
-    const r = await fetchText(
-      `https://www.reddit.com/search.rss?q=${encodeURIComponent(query)}&sort=relevance&limit=${limit}`,
-      { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36', 'Accept': 'application/rss+xml' } }
-    );
-    if (r.status !== 200) throw new Error('http ' + r.status);
-    const items = parseRedditRss(r.body, query).slice(0, limit);
-    return { status: items.length ? 'verified' : 'partial', count: items.length, items };
-  } catch (e) {
-    return { status: classifyHttpError(e), count: 0, items: [], error: String(e.message) };
-  }
-}
-
-async function probeTikTok(query, limit = 10) {
-  try {
-    const r = await fetchText(
-      `https://www.tiktok.com/search?q=${encodeURIComponent(query)}`,
-      { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36', 'Accept': 'text/html' } }
-    );
-    if (r.status !== 200) throw new Error('http ' + r.status);
-    const ids = new Set();
-    for (const m of r.body.matchAll(/\/video\/(\d{10,})/g)) ids.add(m[1]);
-    for (const m of r.body.matchAll(/"id"\s*:\s*"(\d{10,})"/g)) ids.add(m[1]);
-    const items = [...ids].slice(0, limit).map((id) => ({
-      source: 'tiktok', id, url: `https://www.tiktok.com/video/${id}`,
-      date: null, title: '', query, status: 'partial',
-    }));
-    // IDs-only discovery; detail fetch (SSR subtitleInfos) is per-video follow-up.
-    return { status: items.length ? 'partial' : 'blocked', count: items.length, items,
-             note: 'anonymous search yields IDs only; use per-video page fetch for metadata/transcript' };
-  } catch (e) {
-    return { status: classifyHttpError(e), count: 0, items: [], error: String(e.message) };
-  }
-}
-
-/* ---------------- CLI ---------------- */
-function usage() {
-  console.log('Usage:\n  node people-research-native.js --self-test\n  node people-research-native.js --smoke --query "text" [--limit N]');
-  process.exit(2);
-}
-
-function runSelfTest() {
-  const checks = [];
-  const t = (name, fn) => { try { fn(); checks.push(['PASS', name]); } catch (e) { checks.push(['FAIL', name + ' :: ' + e.message]); } };
-  const eq = (a, b) => { if (a !== b) throw new Error(`expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
-
-  t('canonicalUrl strips tracking + www + hash', () => {
-    eq(canonicalUrl('https://WWW.Example.com/x?utm_source=a&b=2#frag'), 'https://example.com/x?b=2');
-  });
-  t('canonicalUrl sorts params', () => {
-    eq(canonicalUrl('https://example.com/?z=1&a=2'), 'https://example.com/?a=2&z=1');
-  });
-  t('normalizeTitle', () => {
-    eq(normalizeTitle('  Hello,   WORLD!  '), 'hello world');
-  });
-  t('dedupeItems drops dup urls and dup titles', () => {
-    const items = [
-      { url: 'https://example.com/a?utm_source=x', title: 'Same Title' },
-      { url: 'https://example.com/a', title: 'Same Title' },
-      { url: 'https://example.com/b', title: 'same title' },
-      { url: 'https://example.com/c', title: 'Different' },
-    ];
-    const out = dedupeItems(items);
-    eq(out.length, 2);
-    eq(out[0].url, 'https://example.com/a');
-  });
-  t('parseRedditRss extracts entries', () => {
-    const xml = `<feed><entry><title>Test &amp; Post</title><link href="https://www.reddit.com/r/x/comments/abc/test/"/><updated>2026-01-01T00:00:00Z</updated><author><name>u/bob</name></author></entry></feed>`;
-    const out = parseRedditRss(xml, 'q');
-    eq(out.length, 1); eq(out[0].meta.author, 'u/bob');
-  });
-  t('classifyHttpError', () => {
-    eq(classifyHttpError(new Error('http 429')), 'rate_limited');
-    eq(classifyHttpError(new Error('timeout')), 'blocked');
-  });
-
-  let fail = 0;
-  for (const [s, n] of checks) { console.log(s + ' ' + n); if (s === 'FAIL') fail++; }
-  console.log(fail === 0 ? `\nself-test: all ${checks.length} checks passed` : `\nself-test: ${fail}/${checks.length} FAILED`);
-  process.exit(fail === 0 ? 0 : 1);
-}
-
-async function runSmoke(query, limit) {
-  const sources = {};
-  // Sequential to be gentle; each probe is bounded and independent.
-  sources.bluesky = await probeBluesky(query, limit);
-  sources.hackernews = await probeHN(query, limit);
-  sources.reddit = await probeReddit(query, limit);
-  sources.tiktok = await probeTikTok(query, limit);
-  const all = dedupeItems(Object.values(sources).flatMap((s) => s.items || []));
-  console.log(JSON.stringify({ query, limit, sources, deduped_total: all.length }, null, 2));
-}
-
-(function main() {
-  const args = process.argv.slice(2);
-  if (args.includes('--self-test')) return runSelfTest();
-  if (args.includes('--smoke')) {
-    const qi = args.indexOf('--query');
-    const li = args.indexOf('--limit');
-    if (qi === -1 || !args[qi + 1]) usage();
-    const limit = li !== -1 ? Math.max(1, Math.min(25, parseInt(args[li + 1], 10) || 10)) : 10;
-    return runSmoke(args[qi + 1], limit).catch((e) => { console.error('smoke failed: ' + e.message); process.exit(1); });
-  }
-  usage();
-})();
+function selfTest(){const d=dedupe([candidate({source:'youtube',id:'AbC12',url:'https://youtu.be/AbC12'}),candidate({source:'youtube',id:'AbC12',url:'https://www.youtube.com/watch?v=AbC12'}),candidate({source:'youtube',id:'abc12',url:'https://youtu.be/abc12'}),candidate({source:'instagram',id:'XYZ_A'})]);if(d.length!==3)throw Error('case_sensitive_platform_identity');if(extractYoutubeId('https://evilyoutube.com/watch?v=x')!==null)throw Error('youtube_host_anchor');const people=nearDedupe([candidate({source:'reddit',id:'1',title:'same words repeated here'}) ,candidate({source:'reddit',id:'2',title:'same words repeated here'})],.8);if(people.length!==2||people[0].nearCopyGroup!==people[1].nearCopyGroup)throw Error('near_copy_annotations');const lines=toJsonl(d);if(fromJsonl(lines).length!==3||!lines.endsWith('\n'))throw Error('jsonl');const v=parseVtt('WEBVTT\n\nNOTE note\nskip\n\n1\n00:01.000 --> 00:02.000\nSame\n\nSTYLE\n::cue {}\n\n00:02.000 --> 00:03.000\nSame\n\n00:00:03.000 --> 00:00:04.000\nLast',true);if(v.segments.length!==3||v.segments[0].start!==1||v.segments[2].end!==4)throw Error('vtt_segments');const stale=candidate({source:'youtube',id:'old',url:'https://youtube.com/watch?v=old',date:'2000-01-01'}),unknown=candidate({source:'youtube',id:'unknown',url:'https://youtube.com/watch?v=unknown'});if(rank([stale,unknown],'',5).length!==1||rank([stale,unknown],'',5,{allTime:true}).length!==2)throw Error('default_recency_filter');if(rank([unknown],'',2)[0].rankDateStatus!=='unknown_retained')throw Error('unknown_date_retention');const byAuthor=rank([candidate({source:'reddit',id:'a',author:'alice'}),candidate({source:'reddit',id:'b',author:'bob'})],'',5,{allTime:true,author:'alice'});if(byAuthor.length!==1||byAuthor[0].author!=='alice')throw Error('rank_author_filter');const ranked=rank([candidate({source:'reddit',id:'a',title:'query match'}),candidate({source:'reddit',id:'b',title:'query match'}),candidate({source:'bluesky',id:'c',title:'other'})],'query',2);if(ranked.length!==2||ranked[0].source===ranked[1].source)throw Error('source_diversity');if(statusClass(403)!=='blocked'||statusClass(429)!=='rate_limited')throw Error('status');const links=parseLinks('<a href="https://www.tiktok.com/@a/video/1234567890123456789">x</a><p>9999999999999999999</p>','https://www.tiktok.com');if(links.length!==1)throw Error('tiktok_link_discovery');const capFixture='<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'+JSON.stringify({__DEFAULT_SCOPE__:{'webapp.video-detail':{itemInfo:{itemStruct:{id:'2',captionInfos:[{language:'en',url:'https://cdn.test/a.vtt'}]}}}}})+'</script>';if(parseTikTokHydration(capFixture).subtitleInfos[0]?.url!=='https://cdn.test/a.vtt')throw Error('captionInfos_parse');const photo='<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'+JSON.stringify({__DEFAULT_SCOPE__:{'webapp.photo-detail':{itemInfo:{itemStruct:{id:'1',image_post_info:{images:[{thumbnail:{url_list:['https://cdn/x']}}]}}}}}})+'</script>';if(parseTikTokImagePost(photo).slideCount!==1)throw Error('image_items');const title='<title>Creator explains a captcha bug</title><p>captcha discussion</p>';if(detectChallenge(title,'tiktok').challenged)throw Error('challenge_keyword_false_positive');if(detectChallenge('<title>Just a moment</title><div id="challenge">Wait</div>','tiktok').challenged!==true)throw Error('challenge_structure');const ll=safeCacheKey('x'.repeat(500));if(ll.split('/').some(x=>x.length>120))throw Error('cache_component_size');if(isPublicRecord({source:'x',id:'1',url:'https://user:pass@example.com/x'}))throw Error('credential_url_cache');return{ok:true,tests:['case-sensitive IDs','identity-only dedupe','near-copy annotation without collapse','JSONL','VTT cue parsing/repeated lines','default last-30-day filter and allTime','unknown-date retention','source diversity','status classification','TikTok real-link discovery','TikTok item slides','TikTok captionInfos','challenge structural detection','fixed-length SHA256 cache key','credential URL rejected']}}
+async function asyncRegressionTests(cfg={}){const fs=cfg.fsLike||root.fs||(typeof require==='function'?require('node:fs/promises'):null);if(!fs)throw Error('test_filesystem_injection_required');const oldState=new Map(hostState);hostState.clear();let mockedFetchCalls=0,attemptCalls=0;const mk=(body,status=200)=>({ok:status>=200&&status<300,status,headers:{get:()=>null},text:typeof body==='function'?body:async()=>body});const fetcher=async(url,opts={})=>{mockedFetchCalls++;const u=new URL(url);if(u.hostname==='pace.test')return mk('{"ok":true}');if(u.hostname==='circuit.test')return mk('busy',503);if(u.hostname==='cursor.test')return mk(JSON.stringify({posts:[{uri:'at://did:plc:a/app.bsky.feed.post/'+(u.searchParams.get('cursor')?'two':'one'),author:{handle:'alice.test'},record:{text:'agents'}}],cursor:'repeat-cursor'}));if(u.hostname==='mock.test'&&u.pathname==='/challenge')return mk('<title>Just a moment</title><div id="challenge">Please wait</div>');if(u.hostname==='mock.test'&&u.pathname==='/hang')return new Promise(()=>{});if(u.hostname==='mock.test'&&u.pathname==='/bodyhang')return mk(()=>new Promise(()=>{}));if(u.hostname==='mock.test'&&u.pathname==='/null')return mk('null');if(u.hostname==='mock.test'&&u.pathname==='/blank')return mk('   ');if(u.hostname==='retry.test'){attemptCalls++;return mk(attemptCalls===1?'busy':'{"ok":true}',attemptCalls===1?503:200)}if(u.hostname==='hn.algolia.com'){if(!u.pathname.endsWith('/search_by_date'))throw Error('hn_wrong_endpoint');if(!u.searchParams.get('tags')?.includes('(story,comment)')&&u.searchParams.get('tags')!=='story')throw Error('hn_or_filter');return mk(JSON.stringify({hits:[{objectID:'77',url:'https://external.test/story',title:'story',_tags:['story']}],page:0,nbPages:1,nbHits:1}))}if(u.hostname==='hacker-news.firebaseio.com'){const id=u.pathname.split('/').pop().replace('.json','');const items={root:{id:'root',by:'author',text:'root',kids:['one','two','three']},one:{id:'one',by:'alice',text:'one',kids:['deep1','deep2','deep3']},two:{id:'two',by:'bob',text:'two'},three:{id:'three',text:'three'}};return id==='two'?mk('{}',404):mk(JSON.stringify(items[id]||{id,by:'reply',text:'reply'}))}if(u.hostname==='public.api.bsky.app'){if(u.pathname.endsWith('/searchPosts')){if(u.searchParams.has('author')){if(u.searchParams.get('sort')!=='latest'||!u.searchParams.get('since'))throw Error('bluesky_filters_missing');return mk(JSON.stringify({posts:[]}))}return mk(JSON.stringify({posts:[{uri:'at://did:plc:a/app.bsky.feed.post/'+(u.searchParams.get('cursor')?'two':'one'),author:{handle:'alice.test'},record:{text:'agents'}}],cursor:'repeat-cursor'}))}if(u.pathname.endsWith('SEARCHPOSTS'))return mk(JSON.stringify({posts:[{uri:'at://did:plc:a/app.bsky.feed.post/one',author:{handle:'alice.test'},record:{text:'agents'}}]}));if(u.pathname.endsWith('/getAuthorFeed'))return mk(JSON.stringify({feed:[]}));return mk(JSON.stringify({}))}if(u.hostname==='www.reddit.com'){if(!(u.pathname.startsWith('/r/research')||u.pathname==='/search.rss'))throw Error('reddit_subreddit_route');return mk('<feed><title>valid empty feed</title></feed>')}if(u.hostname==='www.tiktok.com'){if(u.pathname==='/search')return mk('<a href="https://www.tiktok.com/@alice/video/1234567890123456789">real</a>');if(u.pathname.includes('/@alice/video/'))return mk('<title>Post</title><script type="application/ld+json">{"@type":"VideoObject","name":"Wrong first JSON"}</script><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'+JSON.stringify({__DEFAULT_SCOPE__:{'webapp.video-detail':{itemInfo:{itemStruct:{id:'111',desc:'speaker',createTime:1700000000,video:{subtitleInfos:[{Language:'fr',Url:'https://cdn.test/fr.vtt'},{Language:'en',Url:'https://cdn.test/en.vtt'}]}}}}}})+'</script>');}if(u.hostname==='cdn.test')return mk('WEBVTT\n\n00:00.000 --> 00:01.000\nHello');throw Error('unexpected_mock_host '+u.hostname)};try{
+const hanging=await jsonRequest('https://mock.test/hang',{}, {fetchImpl:fetcher,timeoutMs:25,attempts:1,minDelayMs:0});if(hanging.retrievalStatus!=='upstream_error'||hanging.error!=='TIMEOUT')throw Error('hanging_fetch_timeout');const bodyHang=await jsonRequest('https://mock.test/bodyhang',{}, {fetchImpl:fetcher,timeoutMs:25,attempts:1,minDelayMs:0});if(bodyHang.error!=='TIMEOUT')throw Error('hanging_body_timeout');const nul=await jsonRequest('https://mock.test/null',{}, {fetchImpl:fetcher,attempts:1,minDelayMs:0});if(!nul.ok||nul.data!==null||nul.retrievalStatus!=='retrieved')throw Error('valid_json_null');const blank=await jsonRequest('https://mock.test/blank',{}, {fetchImpl:fetcher,attempts:1,minDelayMs:0});if(blank.retrievalStatus!=='unindexed_or_empty'||blank.statusClass==='blocked')throw Error('empty_http_classification');const blocked=await textRequest('https://mock.test/challenge',{}, {fetchImpl:fetcher,attempts:1,minDelayMs:0});if(blocked.retrievalStatus!=='blocked'||blocked.statusClass!=='blocked'||blocked.error!=='challenge_detected')throw Error('challenge_structural_classification');const retry=await jsonRequest('https://retry.test/',{}, {fetchImpl:fetcher,attempts:2,baseDelayMs:0,minDelayMs:0});if(!retry.ok||retry.attempts!==2)throw Error('actual_attempt_count');const retryBound=retryAfterMs({get:()=> '120'},1000);if(retryBound!==1000)throw Error('retry_after_bound');const starts=[];const pace=async(url)=>{starts.push(Date.now());return mk('{"ok":true}')};await Promise.all([jsonRequest('https://pace.test/a',{}, {fetchImpl:pace,attempts:1,minDelayMs:20}),jsonRequest('https://pace.test/b',{}, {fetchImpl:pace,attempts:1,minDelayMs:20})]);if(starts.length!==2||starts[1]-starts[0]<15)throw Error('host_start_pacing');let circuitCalls=0;const circuitFetch=async()=>{circuitCalls++;return mk('busy',503)};await jsonRequest('https://circuit.test/a',{}, {fetchImpl:circuitFetch,attempts:1,minDelayMs:0,circuitThreshold:2,circuitMs:1000});await jsonRequest('https://circuit.test/b',{}, {fetchImpl:circuitFetch,attempts:1,minDelayMs:0,circuitThreshold:2,circuitMs:1000});const stopped=await jsonRequest('https://circuit.test/c',{}, {fetchImpl:circuitFetch,attempts:1,minDelayMs:0,circuitThreshold:2,circuitMs:1000});if(circuitCalls!==2||stopped.retrievalStatus!=='blocked')throw Error('circuit_breaker');
+const h=await hnSearch('agents',{includeComments:true,since:'2026-01-01T00:00:00Z',fetchImpl:fetcher,attempts:1,minDelayMs:0});if(!h.candidates[0].url.startsWith('https://news.ycombinator.com/item?id=77')||h.candidates[0].externalUrl!=='https://external.test/story')throw Error('hn_permalink_external_url');const defaultHn=await hnSearch('agents',{fetchImpl:fetcher,attempts:1,minDelayMs:0});if(Date.now()-Date.parse(defaultHn.since)>31*864e5)throw Error('hn_default_30d_since');const hnPageCalls=[];const hnPageFetcher=async(url)=>{hnPageCalls.push(new URL(url).searchParams.get('page'));const page=Number(new URL(url).searchParams.get('page'));return mk(JSON.stringify({hits:[{objectID:String(100+page),title:'page '+page}],page,nbPages:2,nbHits:2}))};const allHn=await collectHnPages('agents',{pages:5,fetchImpl:hnPageFetcher,attempts:1,minDelayMs:0});if(allHn.pages!==2||allHn.candidates.length!==2||allHn.attempts!==2||allHn.partial||hnPageCalls.length!==2)throw Error('hn_page_bounds');let guard=false;try{await hnCommentTree('root',{fetchImpl:fetcher})}catch(e){guard=e.message==='includeComments_required'}if(!guard)throw Error('hn_comment_guard');const ct=await hnCommentTree('root',{includeComments:true,depth:1,breadth:2,max:20,fetchImpl:fetcher,attempts:1,minDelayMs:0});if(!ct.partial||ct.pruned.breadth!==1||ct.pruned.depth!==3||!ct.errors.length||!ct.comments[0].url.includes('item?id=root'))throw Error('hn_comment_pruning_errors');
+const bs=await blueskySearch('agents',{author:'alice.test',sort:'latest',since:'2026-01-01T00:00:00Z',allowLegacyUppercase:true,fetchImpl:fetcher,attempts:1,minDelayMs:0});if(!bs.nonstandardUnverifiedEmptyFallback||bs.method!=='SEARCHPOSTS_explicit_legacy_fallback'||bs.candidates.length!==1)throw Error('bluesky_fallback_marking');await blueskyAuthorFeed('alice.test',{fetchImpl:fetcher,attempts:1,minDelayMs:0});const bskyPageCalls=[];const bskyPageFetcher=async(url)=>{bskyPageCalls.push(url);const u=new URL(url);return mk(JSON.stringify({posts:[{uri:'at://did:plc:a/app.bsky.feed.post/'+(u.searchParams.get('cursor')?'two':'one'),author:{handle:'alice.test'},record:{text:'agents'}}],cursor:'repeat-cursor'}))};const pagedBsky=await collectBlueskyPages('agents',{pages:5,fetchImpl:bskyPageFetcher,attempts:1,minDelayMs:0});if(pagedBsky.pages!==2||pagedBsky.candidates.length!==2||!pagedBsky.partial||bskyPageCalls.length!==2)throw Error('bluesky_cursor_repeat_stop '+JSON.stringify(pagedBsky));
+const rd=await redditRss('agents',{subreddit:'research',fetchImpl:fetcher,attempts:1,minDelayMs:0});if(rd.error||rd.retrievalStatus!=='retrieved'||rd.candidates.length||!rd.partial||rd.partialReason!=='rss_cursor_unavailable')throw Error('reddit_valid_empty_partial');const redditPageCalls=[];const rssFetcher=async(url)=>{redditPageCalls.push(url);const after=new URL(url).searchParams.get('after');const id=after?'t3_two':'t3_one';const next='https://www.reddit.com/search.rss?after=cursor1';return mk('<feed><link href="'+next+'" rel="next"/><entry><id>'+id+'</id><title>post</title><link href="https://www.reddit.com/r/x/comments/'+id+'/"/></entry></feed>')};const pagedReddit=await collectRedditPages('agents',{pages:4,fetchImpl:rssFetcher,attempts:1,minDelayMs:0});if(pagedReddit.pages!==2||pagedReddit.attempts!==2||!pagedReddit.partial||redditPageCalls.length!==2)throw Error('reddit_cursor_repeat_stop');
+const tk=await tiktokSearch('agents',{fetchImpl:fetcher,attempts:1,minDelayMs:0});if(tk.candidates.length!==1||tk.candidates[0].mediaKind!=='video')throw Error('tiktok_media_kind');const video=await tiktokVideo('https://www.tiktok.com/@alice/video/111',{fetchImpl:fetcher,attempts:1,minDelayMs:0});if(!video.transcript||video.tracksTried[0].language!=='en')throw Error('tiktok_track_preference');const ch=detectChallenge('<p>A creator discusses captcha failures</p>','tiktok');if(ch.challenged)throw Error('challenge_content_false_positive');
+const smokeCalls=[];const smokeFetcher=async(url,opts)=>{smokeCalls.push(new URL(url).hostname);return fetcher(url,opts)};const sm=await smoke({query:'agents',fetchImpl:smokeFetcher,timeoutMs:500,attempts:1,minDelayMs:0});if(Object.keys(sm.results).length!==4||smokeCalls.length!==4||smokeCalls.some(h=>!['public.api.bsky.app','hn.algolia.com','www.reddit.com','www.tiktok.com'].includes(h)))throw Error('smoke_fetch_injection_external');
+const dir=(cfg.testDir||'/tmp')+'/native-regression-'+Date.now()+'-'+Math.random().toString(36).slice(2),identity='z'.repeat(500),record={source:'youtube',id:'AbC',url:'https://youtu.be/AbC',title:'title',raw:{access_token:'omit'}};const clean={source:'youtube',id:'AbC',url:'https://youtu.be/AbC',title:'title'};let invalidRejected=false;try{await cacheWrite(fs,dir,identity,[{...clean,url:'https://user:pass@x.test'}])}catch{invalidRejected=true}if(!invalidRejected)throw Error('cache_invalid_record_silently_dropped');let secretRejected=false;try{await cacheWrite(fs,dir,identity,[{...clean,snippet:'token=privatevalue'}])}catch{secretRejected=true}if(!secretRejected)throw Error('cache_secret_content');const cwrite=await cacheWrite(fs,dir,identity,[clean],{cursor:'cursor-next',page:3}),state=await cacheReadState(fs,dir,identity);if(state.records.length!==1||state.checkpoint.cursor!=='cursor-next'||state.checkpoint.page!==3||cwrite.file.split('/').some(x=>x.length>120))throw Error('cache_resume_roundtrip');await sleep(3);const expired=await cacheReadState(fs,dir,identity,{ttlMs:0});if(!expired.expired||expired.records.length)throw Error('cache_ttl');if(!record.raw)throw Error('fixture');await fs.rm(dir,{recursive:true,force:true});return{ok:true,externalCalls:0,mockedFetchCalls,tests:['strict hanging-fetch timeout','whole-response body timeout','valid JSON null vs empty body','structural challenge response classification','actual retry attempt count','HN date search and OR comment filter','HN stable permalink and external URL','HN default 30-day search window','bounded HN/Bluesky/Reddit cursor pagination','HN comments explicit guard and pruning/errors','Bluesky lowercase-first filters and marked explicit fallback','Bluesky author feed','Reddit valid empty feed and explicit partial','TikTok link mediaKind and English VTT','challenge false-positive avoided','smoke uses injected fetch only','cache whitelist atomic digest path, TTL, and cursor resume']}}finally{hostState.clear();for(const[k,v]of oldState)hostState.set(k,v)}}
+const api={candidate,canonicalUrl,canonicalDedupeKey,extractYoutubeId,extractTiktokId,extractIgShortcode,extractFbVideoId,inferPlatformFromUrl,statusClass,retryAfterMs,fetchWithRetry,jsonRequest,textRequest,dedupe,nearDedupe,dedupeAll:nearDedupe,toJsonl,fromJsonl,mergeCached,rank,parseEngagementValue,parseDateSafe,parseVtt,mediaKindFromUrl,parseTikTokHydration,parseTikTokImagePost,parseLinks,detectChallenge,tiktokSearch,tiktokVideo,blueskySearch,blueskyThread,blueskyAuthorFeed,collectBlueskyPages,redditRss,collectRedditPages,hnSearch,hnItem,hnCommentTree,collectHnPages,sha256,safeCacheKey,isPublicRecord,cacheReadState,cacheRead,cacheWrite,resumeCollection,smoke,selfTest,asyncRegressionTests};root.PeopleResearchNative=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+if(typeof process!=='undefined'&&process.argv?.[1]?.includes('people-research-native')){(async()=>{try{if(process.argv.includes('--self-test'))console.log(JSON.stringify(selfTest(),null,2));else if(process.argv.includes('--async-test'))console.log(JSON.stringify(await asyncRegressionTests(),null,2));else if(process.argv.includes('--smoke'))console.log(JSON.stringify(await smoke({query:process.argv[process.argv.indexOf('--query')+1]||'ai agents'}),null,2));else console.log('Use --self-test, --async-test, or --smoke --query <text>')}catch(e){console.error(JSON.stringify({ok:false,error:e.message}));process.exitCode=1}})()}
+})(globalThis);

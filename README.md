@@ -1,6 +1,6 @@
 # 🔍 People Research
 
-![Free](https://img.shields.io/badge/free-$0-brightgreen) ![No login](https://img.shields.io/badge/login-none-blue) ![No API keys](https://img.shields.io/badge/API%20keys-none-blue)
+![Free](https://img.shields.io/badge/free-$0-brightgreen) ![No repo login](https://img.shields.io/badge/repo%20login-none-blue) ![No API keys](https://img.shields.io/badge/API%20keys-none-blue)
 
 I kept hitting a paywall.
 
@@ -12,41 +12,36 @@ Every research tool I opened wanted a key, a login, or money at some point. So I
 
 ## Start in one step
 
-Copy this, paste it to any AI, and you are done. It sets everything up by itself.
+Paste this into an AI agent with browsing or terminal access. The agent does the setup and gives you a receipt.
 
 ```text
-Set up People Research completely from https://github.com/muj3b/people-research.
+Set up People Research from https://github.com/muj3b/people-research now, using your own workspace and tools. I want you to do the setup, not give me commands to run.
 
-Use only free tools. No login, no API keys, no paid services.
-Follow the skill in that repo, install what it needs, test it, and fix anything that fails until it works.
-If you hit a block, find another way yourself and keep going. Do not just stop and tell me you are blocked.
-When you are ready, say so in one line, then wait for my first research question.
+If you have a terminal, clone the repo (or download and extract the latest main ZIP) into your own workspace, read SKILL.md, then from the repo root run `sh scripts/setup.sh --whisper` and `node scripts/people-research.js doctor --live`. Keep the setup location for later tasks. Do not use sudo, global installs, paid services, API keys, or new accounts. If optional tools cannot install, keep what works. If you cannot run a terminal at all, read SKILL.md on GitHub and follow its browser/connector mode instead of pretending you installed it.
+
+Exercise your available search/browser/connector routes too: check at least one real social post or video and say what you actually retrieved (e.g. post text or timed captions, not just a search snippet). For platforms you cannot test, say untested or blocked, not supported. Check if you can persist the workflow in your workspace; if not, say it is available in this chat only.
+
+For future research, use the requested socials, search in batches, dedupe real URLs, and read the actual post, comments, transcript, or ordered slides. Start with native connectors/pages/captions. On a miss, try the documented fallbacks, including local Whisper on public media when permitted and available. For private or gated content, stop that route; use only existing user-authorized sessions if allowed. Never send private URLs to a provider. Disclose any platform gaps; don't silently swap sources or call metadata a transcript.
+
+Finish with a short setup receipt: working mode and location (or chat-only), what you tested live, optional tools unavailable, and anything only I can authorize. Then wait for my first research question.
 ```
 
-That is it. No setup list for you to follow. Your AI does the work.
-
-It works with Muse, Grok Bot, Codex, Claude Code, Duet, Dots, Aside browser, and any other AI you paste it to.
+A browser-only agent can follow the workflow but cannot install Whisper. Results depend on the tools and account access your agent actually has.
 
 ## How it works
 
 You ask a question. Anything. A product, a trend, a topic you care about.
 
-It searches everywhere at once. YouTube, TikTok, Reddit, X, Instagram, Threads, Bluesky, Hacker News, and forums.
+It searches the requested sources: YouTube, TikTok, Reddit, X, Instagram, Facebook, Threads, LinkedIn, Bluesky, Hacker News, and forums. Some routes use your agent’s browser or existing connectors.
 
 You get a brief you can actually read. Evidence, with links, in plain language, including when sources disagree.
 
-## What it finds that others don't
+## What you get
 
-| Tool | Stars* | Cost | Comments | Transcripts | Video | Slides | Brief | Gap vs People Research |
-|---|---:|---|---|:---:|:---:|:---:|:---:|---|
-| **People Research** | new | **$0, no keys, no login** | ✅ | ✅ | ✅ | ✅ | ✅ | - |
-| [Last 30 Days](https://github.com/mvanhorn/last30days-skill) | ~65k | Free core, paid after ScrapeCreators 10k calls, Brave 2k/mo, Perplexity | ✅ | ✅ | ❌ | ❌ | ✅ | No video, no slides, setup is keys not one prompt |
-| [Agent Reach](https://github.com/Panniantong/Agent-Reach) | ~108k | $0, but needs cookies/logins, ban risk | ✅ | ✅ | ❌ | ❌ | ❌ | Fetches only, no brief, no video, no slides |
-| [Sherlock](https://github.com/sherlock-project/sherlock) | ~95k | $0 | ❌ | ❌ | ❌ | ❌ | ❌ | Username existence only, no topic research |
-| [Maigret](https://github.com/soxoj/maigret) | ~39k | $0 core, AI summary needs a paid API | ❌ | ❌ | ❌ | ❌ | ❌ | Username dossier only, no comments, video, or brief |
-| [Social Analyzer](https://github.com/qeeqbox/social-analyzer) | ~24k | $0 core | ❌ | ❌ | ❌ | ❌ | ❌ | Profile analysis only, no comments, video, or brief |
-
-\* Star counts are approximate, from Nov 2026. Click a tool name for its full details. People Research is the only one here that is completely free, needs no keys and no login for its core work, and still gives you comments, transcripts, video understanding, slides, and a brief with both sides.
+- Batched discovery and transcript collection with per-item outcomes.
+- Native captions first, with optional local Whisper or a public-URL transcription provider on eligible videos.
+- Primary posts, comments, and ordered slides through the native platform when available.
+- A cited brief that separates firsthand evidence, disagreement, and coverage gaps.
 
 ## What a result looks like
 
@@ -60,12 +55,13 @@ You get a brief you can actually read. Evidence, with links, in plain language, 
 
 ## One honest note
 
-A few comment sections, like some on Instagram and Facebook, need your browser logged in. Your AI handles that step too, in your own browser, as yourself. Nothing private leaves your machine to a third party tool, and nothing in this repo asks for a key, a password, or a login from you.
+No repo account or API key is required. Some sites limit anonymous search, comments, or media access. The agent can use an existing, authorized browser session or report the gap. Nothing should submit private URLs or credentials to a third-party provider. No browser, terminal, or connector means a chat-only AI cannot run the workflow by itself.
 
 ## What's inside
 
 - `SKILL.md`: the full skill your AI follows
-- `scripts/`: the tools it uses, all free
+- `scripts/setup.sh`: portable setup and doctor
+- `scripts/people-research.js`: discovery, transcript batches, slides, and HN comments
 - `SETUP_PROMPT.md`: the one prompt to copy
 - `intro.gif`: the intro animation above
 

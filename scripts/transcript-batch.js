@@ -1,253 +1,42 @@
 #!/usr/bin/env node
-/**
- * transcript-batch.js
- * Bounded public-URL transcript retrieval for the people-research skill.
- * Dependency-free (Node builtins only). No credentials. No paid APIs.
- *
- * Submits public Instagram / TikTok / Facebook / YouTube URLs to the
- * verified fbtotranscript endpoint and normalizes results into the common
- * transcript schema. Concurrency is capped (default 3); retries with backoff.
- *
- * Usage:
- *   node transcript-batch.js --self-test
- *   node transcript-batch.js --urls "https://...,https://..." [--concurrency 3]
- *
- * Output: JSON array of { url, platform, status, text, segments, srt, vtt,
- *           provenance: { service, method, fetched_at }, error? }
- * Status: ok | no_transcript | error | rejected
- *
- * Env overrides (for endpoint drift):
- *   FBTT_ENDPOINT  default https://fbtotranscript.com/api/transcript
- *   FBTT_FIELD     default "url" (multipart form field carrying the video URL)
- *
- * NOTE: submit only public URLs the user approved. Never private,
- * follower-only, or sensitive content. The exact upstream request/response
- * shape is availability-dependent; failures are reported per URL, never fatal.
- */
+(function(root){
 'use strict';
-const https = require('https');
-const { URL } = require('url');
-
-const ENDPOINT = process.env.FBTT_ENDPOINT || 'https://fbtotranscript.com/api/transcript';
-const FIELD = process.env.FBTT_FIELD || 'url';
-const DEFAULT_CONCURRENCY = 3;
-const REQUEST_TIMEOUT_MS = 120000;
-
-/* ---------------- platform inference + canonicalization ---------------- */
-function inferPlatform(raw) {
-  let host;
-  try { host = new URL(raw).hostname.toLowerCase(); } catch { return null; }
-  host = host.replace(/^www\.|^m\.|^vm\./, '');
-  if (host.includes('instagram.com')) return 'instagram';
-  if (host.includes('tiktok.com')) return 'tiktok';
-  if (host.includes('facebook.com') || host === 'fb.watch') return 'facebook';
-  if (host.includes('youtube.com') || host === 'youtu.be') return 'youtube';
-  return null;
-}
-function canonicalVideoUrl(raw) {
-  const u = new URL(raw);
-  u.hash = '';
-  const plat = inferPlatform(raw);
-  if (plat === 'youtube') {
-    // keep only the video id
-    const id = u.hostname.includes('youtu.be') ? u.pathname.slice(1)
-      : u.searchParams.get('v');
-    if (id) return `https://www.youtube.com/watch?v=${id}`;
-  }
-  if (plat === 'tiktok') {
-    const m = u.pathname.match(/\/video\/(\d+)/);
-    if (m) return `https://www.tiktok.com/video/${m[1]}`;
-  }
-  for (const p of [...u.searchParams.keys()]) {
-    if (/^utm_|^si$|^spm$|^fbclid$|^igshid$/i.test(p)) u.searchParams.delete(p);
-  }
-  u.searchParams.sort();
-  let s = u.toString();
-  if (s.endsWith('?')) s = s.slice(0, -1);
-  return s;
-}
-function dedupeUrls(urls) {
-  const seen = new Set(), out = [];
-  for (const raw of urls) {
-    const c = canonicalVideoUrl(raw);
-    if (!seen.has(c)) { seen.add(c); out.push({ raw, canonical: c, platform: inferPlatform(raw) }); }
-  }
-  return out;
-}
-
-/* ---------------- multipart POST ---------------- */
-function postMultipart(endpoint, fieldName, videoUrl) {
-  return new Promise((resolve, reject) => {
-    const boundary = '----peopleResearch' + Date.now().toString(36);
-    const body =
-      `--${boundary}\r\nContent-Disposition: form-data; name="${fieldName}"\r\n\r\n${videoUrl}\r\n` +
-      `--${boundary}--\r\n`;
-    const u = new URL(endpoint);
-    const req = https.request(u, {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        'Content-Length': Buffer.byteLength(body),
-        'User-Agent': 'people-research-skill/1.0 (transcript batch)',
-        'Accept': 'application/json',
-      },
-    }, (res) => {
-      let data = '';
-      res.on('data', (c) => { data += c; if (data.length > 10_000_000) { req.destroy(); reject(new Error('response too large')); } });
-      res.on('end', () => resolve({ status: res.statusCode, body: data }));
-    });
-    req.on('error', reject);
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error('timeout after ' + REQUEST_TIMEOUT_MS + 'ms')));
-    req.write(body);
-    req.end();
-  });
-}
-
-/* ---------------- tolerant response shaping ---------------- */
-function findKey(obj, names) {
-  if (!obj || typeof obj !== 'object') return undefined;
-  for (const k of Object.keys(obj)) {
-    if (names.includes(k.toLowerCase())) return obj[k];
-  }
-  for (const k of Object.keys(obj)) {
-    const v = findKey(obj[k], names);
-    if (v !== undefined) return v;
-  }
-  return undefined;
-}
-function toSegments(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((s) => ({
-    start: s.start ?? s.begin ?? s.from ?? null,
-    end: s.end ?? s.to ?? null,
-    text: String(s.text ?? s.caption ?? s.content ?? ''),
-  })).filter((s) => s.text);
-}
-function shapeResult(target, httpRes) {
-  const base = {
-    url: target.canonical, platform: target.platform, status: 'error',
-    text: '', segments: [], srt: '', vtt: '',
-    provenance: { service: 'fbtotranscript', method: 'api/transcript', fetched_at: new Date().toISOString(), endpoint: ENDPOINT },
-  };
-  if (httpRes.status < 200 || httpRes.status >= 300) {
-    base.error = `upstream http ${httpRes.status}: ${httpRes.body.slice(0, 200)}`;
-    return base;
-  }
-  let j;
-  try { j = JSON.parse(httpRes.body); }
-  catch { base.error = 'upstream returned non-JSON'; base.raw = httpRes.body.slice(0, 500); return base; }
-  const errFlag = findKey(j, ['error', 'errormessage', 'message']);
-  if (errFlag && /fail|error|invalid|not found|unsupported/i.test(String(errFlag))) {
-    base.error = String(errFlag).slice(0, 300);
-    return base;
-  }
-  const segments = toSegments(findKey(j, ['segments', 'subtitles', 'captions', 'lines']) || []);
-  const text = findKey(j, ['transcript', 'text', 'fulltext', 'full_text']);
-  base.text = typeof text === 'string' ? text : segments.map((s) => s.text).join(' ');
-  base.segments = segments;
-  base.srt = String(findKey(j, ['srt']) || '');
-  base.vtt = String(findKey(j, ['vtt']) || '');
-  base.status = base.text.trim() ? 'ok' : 'no_transcript';
-  return base;
-}
-
-async function processOne(target, attempt = 0) {
-  if (!target.platform) {
-    return { url: target.canonical, platform: null, status: 'rejected',
-             error: 'unsupported platform (need instagram/tiktok/facebook/youtube public URL)',
-             provenance: { service: 'fbtotranscript', method: 'none' } };
-  }
-  try {
-    const httpRes = await postMultipart(ENDPOINT, FIELD, target.canonical);
-    if (httpRes.status >= 500 && attempt < 2) {
-      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-      return processOne(target, attempt + 1);
-    }
-    return shapeResult(target, httpRes);
-  } catch (e) {
-    if (attempt < 2 && /timeout|ECONNRESET|ENOTFOUND/i.test(e.message)) {
-      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-      return processOne(target, attempt + 1);
-    }
-    return { url: target.canonical, platform: target.platform, status: 'error',
-             error: String(e.message).slice(0, 300),
-             provenance: { service: 'fbtotranscript', method: 'api/transcript', fetched_at: new Date().toISOString() } };
-  }
-}
-async function runBatch(targets, concurrency) {
-  const results = new Array(targets.length);
-  let next = 0;
-  async function worker() {
-    while (next < targets.length) {
-      const i = next++;
-      results[i] = await processOne(targets[i]);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
-  return results;
-}
-
-/* ---------------- CLI ---------------- */
-function usage() {
-  console.log('Usage:\n  node transcript-batch.js --self-test\n  node transcript-batch.js --urls "https://...,https://..." [--concurrency 3]');
-  process.exit(2);
-}
-function runSelfTest() {
-  const checks = [];
-  const t = (name, fn) => { try { fn(); checks.push(['PASS', name]); } catch (e) { checks.push(['FAIL', name + ' :: ' + e.message]); } };
-  const eq = (a, b) => { if (a !== b) throw new Error(`expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
-
-  t('inferPlatform', () => {
-    eq(inferPlatform('https://www.instagram.com/p/abc/'), 'instagram');
-    eq(inferPlatform('https://vm.tiktok.com/xyz/'), 'tiktok');
-    eq(inferPlatform('https://www.tiktok.com/@u/video/1234567890123456789'), 'tiktok');
-    eq(inferPlatform('https://www.facebook.com/watch/?v=123'), 'facebook');
-    eq(inferPlatform('https://youtu.be/dQw4w9WgXcQ'), 'youtube');
-    eq(inferPlatform('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10'), 'youtube');
-    eq(inferPlatform('https://example.com/x'), null);
-  });
-  t('canonicalVideoUrl normalizes youtube + tiktok', () => {
-    eq(canonicalVideoUrl('https://youtu.be/dQw4w9WgXcQ?si=abc'), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
-    eq(canonicalVideoUrl('https://www.tiktok.com/@u/video/1234567890123456789?lang=en'), 'https://www.tiktok.com/video/1234567890123456789');
-  });
-  t('dedupeUrls', () => {
-    const out = dedupeUrls(['https://youtu.be/dQw4w9WgXcQ?si=1', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://example.com/x']);
-    eq(out.length, 2);
-    eq(out[1].platform, null);
-  });
-  t('shapeResult parses transcript json', () => {
-    const r = shapeResult(
-      { canonical: 'https://x', platform: 'tiktok' },
-      { status: 200, body: JSON.stringify({ transcript: 'hello world', segments: [{ start: 0, end: 1.5, text: 'hello world' }] }) }
-    );
-    eq(r.status, 'ok'); eq(r.text, 'hello world'); eq(r.segments.length, 1);
-  });
-  t('shapeResult flags upstream error', () => {
-    const r = shapeResult({ canonical: 'https://x', platform: 'tiktok' }, { status: 200, body: JSON.stringify({ error: 'video not found' }) });
-    eq(r.status, 'error');
-  });
-  t('shapeResult handles http 500', () => {
-    const r = shapeResult({ canonical: 'https://x', platform: 'tiktok' }, { status: 500, body: 'boom' });
-    eq(r.status, 'error');
-  });
-
-  let fail = 0;
-  for (const [s, n] of checks) { console.log(s + ' ' + n); if (s === 'FAIL') fail++; }
-  console.log(fail === 0 ? `\nself-test: all ${checks.length} checks passed` : `\nself-test: ${fail}/${checks.length} FAILED`);
-  process.exit(fail === 0 ? 0 : 1);
-}
-
-(function main() {
-  const args = process.argv.slice(2);
-  if (args.includes('--self-test')) return runSelfTest();
-  const ui = args.indexOf('--urls');
-  if (ui === -1 || !args[ui + 1]) usage();
-  const ci = args.indexOf('--concurrency');
-  const concurrency = ci !== -1 ? Math.max(1, Math.min(5, parseInt(args[ci + 1], 10) || DEFAULT_CONCURRENCY)) : DEFAULT_CONCURRENCY;
-  const rawUrls = args[ui + 1].split(',').map((s) => s.trim()).filter(Boolean);
-  if (!rawUrls.length) { console.error('no urls given'); process.exit(2); }
-  const targets = dedupeUrls(rawUrls);
-  runBatch(targets, concurrency)
-    .then((res) => console.log(JSON.stringify(res, null, 2)))
-    .catch((e) => { console.error('batch failed: ' + e.message); process.exit(1); });
-})();
+var ENDPOINT='https://fbtotranscript.com/api/transcript',SCHEMA='people-research/transcript-v1';
+function now(){return new Date().toISOString();}
+function safeDisplayUrl(value){try{var u=new URL(String(value));u.username='';u.password='';for(var k of [...u.searchParams.keys()])if(/(?:token|authorization|password|secret|session|api[_-]?key|signature|^sig$|^key$|^auth$|x-amz-|x-goog-)/i.test(k))u.searchParams.delete(k);return u.toString();}catch(_){return '[invalid URL]';}}
+function inferPlatform(value){try{var u=new URL(String(value)),h=u.hostname.toLowerCase();if(u.protocol!=='https:')return'unknown';if(['instagram.com','instagr.am'].includes(h)||h.endsWith('.instagram.com'))return'instagram';if(['tiktok.com','vm.tiktok.com','vt.tiktok.com'].includes(h)||h.endsWith('.tiktok.com'))return'tiktok';if(['youtube.com','youtube-nocookie.com','youtu.be'].includes(h)||h.endsWith('.youtube.com'))return'youtube';if(['facebook.com','fb.com','fb.watch'].includes(h)||h.endsWith('.facebook.com')||h.endsWith('.fb.com'))return'facebook';return'unknown';}catch(e){return'unknown';}}
+function cleanInput(input){if(typeof input!=='string')return{ok:false,error:'invalid_url'};var raw=input.trim();try{var u=new URL(raw);if(u.protocol!=='https:')return{ok:false,error:'https_required'};if(u.port&&u.port!=='443')return{ok:false,error:'nonstandard_port_rejected'};if(u.username||u.password)return{ok:false,error:'url_credentials_rejected'};for(var parameter of u.searchParams.keys())if(/(?:token|authorization|password|secret|session|api[_-]?key|signature|^sig$|^key$|^auth$|x-amz-|x-goog-)/i.test(parameter))return{ok:false,error:'credential_bearing_url_rejected'};var p=inferPlatform(raw);if(p==='unknown')return{ok:false,error:'unsupported_host'};var h=u.hostname.toLowerCase(),allowed=['instagram.com','instagr.am','tiktok.com','vm.tiktok.com','vt.tiktok.com','youtube.com','youtube-nocookie.com','youtu.be','facebook.com','fb.com','fb.watch'].includes(h)||['.instagram.com','.tiktok.com','.youtube.com','.facebook.com','.fb.com'].some(function(s){return h.endsWith(s);});if(!allowed)return{ok:false,error:'unsupported_host'};return{ok:true,url:u.toString(),platform:p,parsed:u};}catch(e){return{ok:false,error:'invalid_url'};}}
+function canonicalDedupeKey(input){var a=cleanInput(input);if(!a.ok)return'invalid:input';var u=a.parsed,p=a.platform,host=u.hostname.toLowerCase(),path=u.pathname.replace(/\/+$/,'')||'/',id=null,m;if(p==='youtube'){id=path==='/watch'?u.searchParams.get('v'):null;if(host==='youtu.be')id=path.match(/^\/([A-Za-z0-9_-]{11})$/)?.[1];else if((m=path.match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})$/i)))id=m[1];return id&&/^[A-Za-z0-9_-]{11}$/.test(id)?'youtube:'+id:'invalid:'+a.url;}if(p==='instagram'){m=path.match(/^\/(?:[A-Za-z0-9_.]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)$/i);return m?'instagram:'+m[2]:'invalid:'+a.url;}if(p==='tiktok'){m=path.match(/^\/(?:@[A-Za-z0-9_.-]+\/)?video\/(\d+)$/i);return m?'tiktok:'+m[1]:'invalid:'+a.url;}if(p==='facebook'){id=path==='/watch'?u.searchParams.get('v'):null;m=path.match(/^\/(?:reel|videos|video|watch)\/(\d+)$/i)||path.match(/^\/[^/]+\/videos\/(?:[^/]+\/)?(\d+)$/i);if(!id&&m)id=m[1];return id&&/^\d+$/.test(id)?'facebook:'+id:'invalid:'+a.url;}return'invalid:'+a.url;}
+function canonicalRequestUrl(input){var v=validate(typeof input==='string'?input:input&&input.url,null,{videoValidated:true});return v.ok?v.url:'';}
+function validate(input,override,options){var raw=typeof input==='string'?input:input&&input.url,info=cleanInput(raw);if(!info.ok)return info;if(override&&override!==info.platform)return{ok:false,error:'platform_override_conflict',platform:info.platform};var key=canonicalDedupeKey(info.url);if(key.indexOf('invalid')===0)return{ok:false,error:'unsupported_media_url',platform:info.platform};var p=info.platform,u=info.parsed,id=key.split(':')[1],url;if(p==='youtube')url='https://www.youtube.com/watch?v='+id;else if(p==='instagram'){var kind=u.pathname.match(/\/(p|reel|reels|tv)\/[A-Za-z0-9_-]+\/?$/i)[1].toLowerCase();if(kind==='p'&&!(options&&(options.mediaType==='video'||options.videoValidated===true)))return{ok:false,error:'ambiguous_instagram_post_requires_video_validation',platform:p};url='https://www.instagram.com/'+(kind==='reels'?'reel':kind)+'/'+id+'/';}else if(p==='facebook'){url=u.pathname.replace(/\/+$/,'')==='/watch'?'https://www.facebook.com/watch/?v='+id:'https://www.facebook.com'+u.pathname;}else{url='https://www.tiktok.com'+u.pathname;}return{ok:true,url:url,platform:p,key:key};}
+function requestOptions(item,cfg){var x=typeof item==='object'&&item?item:{};return {lang:x.lang||x.language||cfg.lang||'auto',range:x.range||cfg.range||'full',method:x.method||cfg.method||'auto'};}
+function requestKey(identity,item,cfg){return identity+'|'+JSON.stringify(requestOptions(item,cfg));}
+function buildMultipart(fields,boundary){var cr='\r\n',out='';for(var i=0;i<fields.length;i++)out+='--'+boundary+cr+'Content-Disposition: form-data; name="'+fields[i][0]+'"'+cr+cr+String(fields[i][1]==null?'':fields[i][1])+cr;out+='--'+boundary+'--'+cr;return Buffer.from(out);}
+function timing(v){if(typeof v==='number'&&Number.isFinite(v)&&v>=0)return v;if(typeof v!=='string')return null;if(/^\d+(?:\.\d+)?$/.test(v))return Number(v);var a=v.match(/^(\d{1,2}):(\d{2})(?:[,.](\d{1,3}))?$/);if(a&&Number(a[2])<60)return Number(a[1])*60+Number(a[2])+Number((a[3]||'').padEnd(3,'0'))/1000;var b=v.match(/^(\d{2,}):(\d{2}):(\d{2})(?:[,.](\d{1,3}))?$/);if(b&&Number(b[2])<60&&Number(b[3])<60)return Number(b[1])*3600+Number(b[2])*60+Number(b[3])+Number((b[4]||'').padEnd(3,'0'))/1000;return null;}
+function usefulSegments(v){if(!Array.isArray(v))return[];return v.filter(function(s){return s&&typeof s.text==='string'&&s.text.trim()!=='';}).map(function(s){var o={};['text','start','end','offset','duration','speaker','confidence'].forEach(function(k){if(s[k]!==undefined){if(['start','end','offset','duration'].includes(k)){var n=timing(s[k]);if(n!==null)o[k]=n;}else if(['text','speaker'].includes(k)&&typeof s[k]==='string')o[k]=s[k];else if(k==='confidence'&&typeof s[k]==='number'&&Number.isFinite(s[k]))o[k]=s[k];}});return o;});}
+function normalize(url,platform,status,data){data=data||{};var text=typeof data.text==='string'?data.text:'',segments=usefulSegments(data.segments),method=data.method||null,hasText=text.trim().length>0||segments.length>0,base={schema:SCHEMA,sourceService:'fbtotranscript',origin:'third_party',platform:platform||'unknown',url:safeDisplayUrl(url),method:method,provenance:method==='ai'?'remote_ASR':method==='captions'?'third_party_caption':'unknown',language:typeof data.language==='string'?data.language:null,duration:timing(data.duration),title:typeof data.title==='string'?data.title:null,text:text,segments:segments,srt:typeof data.srt==='string'?data.srt:'',vtt:typeof data.vtt==='string'?data.vtt:'',retrievedAt:now()};if(data.warning)base.warning=String(data.warning);if(data.lowYield)base.lowYield=true;if(data.pending&&data.job_id&&Number(status)>=200&&Number(status)<300){base.status='async_pending';base.ok=false;base.error=data.error||null;base.job_id=String(data.job_id);return base;}base.status=status;base.ok=!!data.ok&&hasText&&Number(status)>=200&&Number(status)<300;base.error=base.ok?(data.error||null):(data.error||(!hasText?'transcript_text_unavailable':'provider_failure'));if(data.job_id)base.job_id=String(data.job_id);return base;}
+function parseRetryAfter(r){try{var v=r.headers&&r.headers.get&&r.headers.get('retry-after');if(!v)return null;var n=Number(v);if(Number.isFinite(n)&&n>=0)return n*1000;var d=Date.parse(v);return Number.isFinite(d)?Math.max(0,d-Date.now()):null;}catch(e){return null;}}
+function publicGate(item,cfg){return cfg.approvedPublicProcessing===true&&!!((item&&item.publicValidated===true)||cfg.publicUrlsValidated===true);}
+function nativeGate(item,cfg){if(cfg.nativeOnly===true)return false;if(cfg.nativeMiss===true)return true;if(item&&item.nativeMiss===true)return true;return!!(item&&item.nativeAttempted===true&&(item.nativeHadCaptions===false||item.captionsFound===false));}
+function gateError(item,cfg){if(cfg.nativeOnly===true)return'native_only_service_disabled';if(!publicGate(item,cfg))return'public_processing_not_authorized';if(!nativeGate(item,cfg))return'native_transcript_not_checked_or_missing';return null;}
+function timeoutRace(p,ms,controller){var timer;return Promise.race([p,new Promise(function(_,reject){timer=setTimeout(function(){if(controller)try{controller.abort();}catch(e){}reject(new Error('request_timeout'));},ms);})]).finally(function(){clearTimeout(timer);});}
+async function transcribe(item,cfg){var result=await transcribeRequest(item,cfg);result.requestOptions=requestOptions(item,cfg||{});return result;}
+async function transcribeRequest(item,cfg){cfg=cfg||{};var raw=typeof item==='string'?item:item&&item.url,v=validate(raw,typeof item==='object'&&item?item.platform:null,typeof item==='object'&&item?item:null),p=v.platform||'unknown',url=v.url||String(raw||'');if(!v.ok)return normalize(url,p,0,{ok:false,error:v.error});var ge=gateError(typeof item==='string'?{}:item||{},cfg);if(ge)return normalize(url,p,0,{ok:false,error:ge});var timeoutMs=Math.max(1,Math.min(120000,cfg.timeoutMs||30000)),attempts=Math.max(1,Math.min(5,cfg.attempts||3)),maxWait=Math.max(0,cfg.maximumWaitMs==null?5000:cfg.maximumWaitMs),fetchImpl=cfg.fetchImpl||fetch,lang=(item&&item.lang)||(item&&item.language)||cfg.lang||'auto',range=(item&&item.range)||cfg.range||'full',method=(item&&item.method)||cfg.method||'auto',boundary='----AsideTranscriptBatch'+Math.random().toString(16).slice(2),body=buildMultipart([['tool',p],['url',url],['lang',lang],['range',range],['method',method]],boundary),last=null;for(var n=0;n<attempts;n++){var retryAfter=0;try{if(cfg.beforeRequest)await cfg.beforeRequest();var Controller=cfg.AbortController===null?null:(cfg.AbortController||root.AbortController),controller=typeof Controller==='function'?new Controller():null;var opts={method:'POST',headers:{'content-type':'multipart/form-data; boundary='+boundary,accept:'application/json'},body:body};if(controller)opts.signal=controller.signal;var result=await timeoutRace((async function(){var r=await fetchImpl(ENDPOINT,opts);retryAfter=parseRetryAfter(r);return{r:r,text:await r.text()};})(),timeoutMs,controller),data;try{data=JSON.parse(result.text);}catch(e){data={ok:false,error:'invalid_json_response'};}data=data||{ok:false,error:'invalid_json_response'};var message=String(data.error||data.message||data.code||'');var hourly=/hour|quota|rate.?limit|daily|monthly/i.test(message);if(hourly){var hr=normalize(url,p,result.r.status,Object.assign({},data,{ok:false,error:data.error||'provider_hourly_limit'}));hr.retryAfterMs=retryAfter||null;if(retryAfter!==null)hr.nextAllowedAt=new Date(Date.now()+retryAfter).toISOString();return hr;}if(result.r.status===429){var limited=normalize(url,p,429,Object.assign({},data,{ok:false,error:retryAfter>maxWait?'rate_limited_deferred':'rate_limited'}));limited.retryAfterMs=retryAfter;if(retryAfter!==null)limited.nextAllowedAt=new Date(Date.now()+retryAfter).toISOString();return limited;}if(!result.r.ok&&retryAfter>maxWait){var deferred=normalize(url,p,result.r.status,Object.assign({},data,{ok:false,error:'rate_limited_deferred'}));deferred.retryAfterMs=retryAfter;deferred.nextAllowedAt=new Date(Date.now()+retryAfter).toISOString();return deferred;}if(result.r.ok&&data.ok){var segs=usefulSegments(data.segments),txt=typeof data.text==='string'?data.text:'';if(!txt.trim()&&!segs.length)return normalize(url,p,result.r.status,Object.assign({},data,{ok:false,error:'transcript_text_unavailable'}));if(txt.length<(cfg.minChars==null?100:cfg.minChars)){data.lowYield=true;data.warning='short_transcript_'+txt.length+'chars';}return normalize(url,p,result.r.status,data);}if(!result.r.ok)data.ok=false;var retryable=[408,425,500,502,503,504].includes(result.r.status);if(!retryable||n===attempts-1)return normalize(url,p,result.r.status,data);last=new Error('retryable_'+result.r.status);}catch(e){last=e;if(e&&e.message==='batch_circuit_open')return normalize(url,p,0,{ok:false,error:'batch_aborted_circuit_breaker'});if(e&&e.message==='request_timeout')return normalize(url,p,0,{ok:false,error:'request_timeout'});if(n===attempts-1)return normalize(url,p,0,{ok:false,error:e.message||'request_failed'});}var wait=retryAfter!==null?Math.min(maxWait,retryAfter):Math.min(maxWait,(cfg.baseDelayMs||250)*Math.pow(2,n));if(wait)await new Promise(function(r){setTimeout(r,wait);});}return normalize(url,p,0,{ok:false,error:last&&last.message||'request_failed'});}
+function cacheSafe(v){var allowed=['schema','sourceService','origin','platform','url','method','provenance','language','duration','title','text','segments','srt','vtt','retrievedAt','lowYield','warning','status','ok','error','job_id','retryAfterMs','nextAllowedAt','cacheError','requestOptions'];var o={};allowed.forEach(function(k){if(v&&v[k]!==undefined)o[k]=v[k];});if(o.error&&!['invalid_url','https_required','nonstandard_port_rejected','url_credentials_rejected','unsupported_host','unsupported_media_url','platform_override_conflict','ambiguous_instagram_post_requires_video_validation','public_processing_not_authorized','native_only_service_disabled','native_transcript_not_checked_or_missing','transcript_text_unavailable','provider_failure','provider_hourly_limit','rate_limited','rate_limited_deferred','request_timeout','request_failed','invalid_json_response','batch_aborted_circuit_breaker','batch_capped'].includes(o.error))o.error='provider_error';if(o.segments)o.segments=usefulSegments(o.segments);return o;}
+function createCache(cfg){var io=cfg.fs,dir=cfg.cacheDir;if(!io||!dir)return{get:async function(){return null;},put:async function(){}};var fsp=io.promises||io,file=(cfg.path&&cfg.path.join?cfg.path.join(dir,'transcript-cache.json'):dir+'/transcript-cache.json'),queue=Promise.resolve(),serial=0;async function read(){try{var x=JSON.parse(await fsp.readFile(file,'utf8'));if(!x||typeof x!=='object'||Array.isArray(x))throw Error('cache root must be an object');return x;}catch(e){if(e&&e.code==='ENOENT')return{};throw Error('cache_read_failed: '+(e.message||e));}}return{get:async function(key,ttl,expected){var v=(await read())[key];var matches=v&&v.schema===SCHEMA&&v.sourceService==='fbtotranscript'&&v.origin==='third_party'&&v.platform===expected.platform&&cleanInput(v.url).ok&&canonicalDedupeKey(v.url)===canonicalDedupeKey(expected.url)&&JSON.stringify(v.requestOptions)===JSON.stringify(expected.requestOptions);return matches&&v.ok===true&&(typeof v.text==='string'&&v.text.trim()||usefulSegments(v.segments).length)&&v.retrievedAt&&Number.isFinite(Date.parse(v.retrievedAt))&&Date.now()-Date.parse(v.retrievedAt)>=0&&Date.now()-Date.parse(v.retrievedAt)<=ttl?cacheSafe(v):null;},put:async function(key,value){var safe=cacheSafe(value);queue=queue.catch(function(){}).then(async function(){var x=await read();x[key]=safe;await fsp.mkdir(dir,{recursive:true});var temp=file+'.tmp-'+(++serial);await fsp.writeFile(temp,JSON.stringify(x),'utf8');if(typeof fsp.rename==='function')await fsp.rename(temp,file);else await fsp.writeFile(file,JSON.stringify(x),'utf8');});return queue;}};}
+function outputStatus(url,p,error){return normalize(url,p,0,{ok:false,error:error});}
+async function runBatch(items,cfg){cfg=cfg||{};var opts=Object.assign({},cfg),max=Math.max(1,Math.min(50,opts.maxUrls==null?10:opts.maxUrls)),concurrency=Math.max(1,Math.min(5,opts.concurrency==null?3:opts.concurrency)),stagger=Math.max(0,opts.staggerMs==null?500:opts.staggerMs),list=Array.isArray(items)?items:[],records=[],byKey=new Map(),output=new Array(list.length),cache=createCache(opts),ttl=opts.cacheTtlMs==null?86400000:opts.cacheTtlMs,callbacks=new Set();function callback(res,index){if(!opts.onResult||callbacks.has(index))return Promise.resolve(res);callbacks.add(index);return Promise.resolve().then(function(){return opts.onResult(res,index,list.length);}).then(function(){return res;},function(e){res.callbackError=String(e&&e.message||e);return res;});}
+ for(var i=0;i<list.length;i++){var item=list[i],raw=typeof item==='string'?item:item&&item.url,val=validate(raw,typeof item==='object'&&item?item.platform:null,typeof item==='object'&&item?item:null),personal=typeof item==='string'?{}:item||{},error=!val.ok?val.error:gateError(personal,opts),rec={item:item,raw:raw,val:val,indices:[i],urls:[val.url],gateError:error};if(error){var er=outputStatus(val.url||String(raw||''),val.platform||'unknown',error);output[i]=er;await callback(er,i);continue;}var keyed=requestKey(val.key,item,opts);rec.cacheKey=keyed;rec.requestOptions=requestOptions(item,opts);if(byKey.has(keyed)){byKey.get(keyed).indices.push(i);byKey.get(keyed).urls.push(val.url);continue;}byKey.set(keyed,rec);records.push(rec);}
+ var selected=records.slice(0,max),capped=records.slice(max),next=0,stopped=false,failures=0,lastStart=0,startChain=Promise.resolve();async function paceAndCheck(){var release,prior=startChain;startChain=new Promise(function(r){release=r;});await prior;var wait=Math.max(0,stagger-(Date.now()-lastStart));if(wait)await new Promise(function(r){setTimeout(r,wait);});lastStart=Date.now();release();if(stopped)throw Error('batch_circuit_open');}
+ var requestCfg=Object.assign({},opts,{beforeRequest:async function(){if(opts.beforeRequest)await opts.beforeRequest();await paceAndCheck();}});
+ async function emitRec(rec,res){for(var j=0;j<rec.indices.length;j++){var ix=rec.indices[j],item=list[ix],copy=Object.assign({},res);copy.url=rec.urls[j];if(ix!==rec.indices[0])copy.duplicateOf=rec.indices[0];output[ix]=copy;await callback(copy,ix);}}
+ async function worker(){while(true){var pos=next++;if(pos>=selected.length)return;var rec=selected[pos],v=rec.val,result=undefined;if(stopped)result=outputStatus(v.url,v.platform,'batch_aborted_circuit_breaker');else{var cacheError=null;try{var cached=await cache.get(encodeURIComponent(rec.cacheKey),ttl,{url:v.url,platform:v.platform,requestOptions:rec.requestOptions});if(cached)result=Object.assign({},cached);}catch(e){cacheError=String(e&&e.message||e);}if(!result){try{result=await transcribe(rec.item,requestCfg);}catch(e){result=outputStatus(v.url,v.platform,'worker_error: '+String(e&&e.message||e));}if(cacheError)result.cacheError=cacheError;try{result.requestOptions=rec.requestOptions;await cache.put(encodeURIComponent(rec.cacheKey),result);}catch(e){result.cacheError=String(e&&e.message||e);}}if(result.status===429||result.error==='provider_hourly_limit'||result.error==='rate_limited'||result.error==='rate_limited_deferred'||/hour|quota|rate.?limit|daily|monthly/i.test(String(result.error||''))){stopped=true;}else if(!result.ok&&result.status!=='async_pending'&&result.error!=='batch_aborted_circuit_breaker'&&result.error!=='native_only_service_disabled'){failures++;if(failures>=3)stopped=true;}else if(result.ok)failures=0;}await emitRec(rec,result);}}
+ var workers=[];for(var w=0;w<Math.min(concurrency,Math.max(1,selected.length));w++)workers.push(worker());await Promise.all(workers);
+ for(var c of capped){var cr=outputStatus(c.val.url,c.val.platform,'batch_capped');await emitRec(c,cr);}return output;}
+function toJsonl(items){return(items||[]).map(function(x){return JSON.stringify(x);}).join('\n')+((items||[]).length?'\n':'');}
+function fromJsonl(text){var lines=String(text||'').split(/\r?\n/),out=[];for(var i=0;i<lines.length;i++){if(!lines[i].trim())continue;try{out.push(JSON.parse(lines[i]));}catch(e){throw new Error('invalid_jsonl_line_'+(i+1)+': '+e.message);}}return out;}
+function resumeJsonl(existing,items,cfg){cfg=cfg||{};var cache=new Map(fromJsonl(existing).filter(function(x){return x&&x.ok&&x.schema===SCHEMA&&x.origin==='third_party'&&x.sourceService==='fbtotranscript'&&cleanInput(x.url).ok&&x.requestOptions;}).map(function(x){return[canonicalDedupeKey(x.url)+'|'+JSON.stringify(x.requestOptions),x];}));return(items||[]).map(function(x){var item=typeof x==='string'?{}:x||{},u=typeof x==='string'?x:x&&x.url,v=validate(u,item.platform,item);if(!v.ok||gateError(item,cfg))return null;var hit=cache.get(requestKey(v.key,x,cfg));if(!hit)return null;var ttl=cfg.cacheTtlMs==null?86400000:cfg.cacheTtlMs,age=Date.now()-Date.parse(hit.retrievedAt||'');return Number.isFinite(age)&&age>=0&&age<=ttl?hit:null;});}
+async function selfTest(){var tests=[];function ok(x,n){if(!x)throw Error('selftest_failed:'+n);tests.push(n);}ok(validate('https://instagram.com:8443/reel/AbC').error==='nonstandard_port_rejected','port_rejected');ok(canonicalDedupeKey('https://instagram.com/p/AbC')===canonicalDedupeKey('https://instagram.com/reel/AbC'),'ig_shortcode_identity');ok(canonicalDedupeKey('https://youtube.com/watch?v=AbC12345678')==='youtube:AbC12345678','youtube_id_11');ok(canonicalDedupeKey('https://youtube.com/watch?v=short').indexOf('invalid:')===0,'youtube_short_id_rejected');ok(canonicalDedupeKey('https://facebook.com/watch?v=12A').indexOf('invalid:')===0,'facebook_nonnumeric_id_rejected');ok(normalize('u','instagram',429,{ok:true,text:'x'}).ok===false,'http_status_gates_success');ok(!normalize('u','instagram',200,{ok:true,text:'',segments:[{text:''}]}).ok,'empty_segments');ok(timing('2:03.5')===123.5,'mmss_timing');try{fromJsonl('{}\nbad');ok(false,'jsonl_line');}catch(e){ok(/line_2/.test(e.message),'jsonl_line');}return{ok:true,tests:tests};}
+var api={ENDPOINT:ENDPOINT,SCHEMA:SCHEMA,inferPlatform:inferPlatform,canonical:canonicalRequestUrl,canonicalDedupeKey:canonicalDedupeKey,validate:validate,normalize:normalize,transcribe:transcribe,runBatch:runBatch,toJsonl:toJsonl,fromJsonl:fromJsonl,resumeJsonl:resumeJsonl,buildMultipart:buildMultipart,selfTest:selfTest};root.PeopleResearchTranscriptBatch=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+if(typeof process!=='undefined'&&process.argv&&/transcript-batch\.js$/.test(process.argv[1]||'')){(async function(){try{var a=process.argv.slice(2),ix=a.indexOf('--urls'),urls=ix>=0?(a[ix+1]||'').split(',').filter(Boolean):[];if(a.includes('--self-test'))console.log(JSON.stringify(await selfTest(),null,2));else if(!urls.length)console.log('Use --self-test or --urls URL1,URL2 --public-validated --native-miss --approve-public-service');else{var cfg={publicUrlsValidated:a.includes('--public-validated'),nativeMiss:a.includes('--native-miss'),approvedPublicProcessing:a.includes('--approve-public-service')};var out=await runBatch(urls.map(function(url){return{url:url,publicValidated:cfg.publicUrlsValidated,nativeMiss:cfg.nativeMiss,videoValidated:a.includes('--video-validated')};}),cfg);console.log(JSON.stringify(out,null,2));}}catch(e){console.error(JSON.stringify({ok:false,error:e.message}));process.exitCode=1;}})();}
+})(globalThis);
