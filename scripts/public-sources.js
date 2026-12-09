@@ -1,0 +1,40 @@
+'use strict';
+const extra = require('./extra-adapters');
+const enc = encodeURIComponent;
+const row = (source, id, url, date, title, body, author) => ({source,id:String(id),url,date:extra.dateValue(date),title:title||'',text:String(body||'').slice(0,12000),author:author||'',provenance:'public_platform_endpoint'});
+function result(r, rows, cursor=null, note) {
+  return { status:r.status, retrievalStatus:rows.length?'retrieved':'empty', candidates:rows, cursor, partial:!!cursor, note };
+}
+async function github(query,cfg) {
+  const p = new URLSearchParams({q:`${query} updated:>=${cfg.since}`,sort:'updated',order:'desc',per_page:String(cfg.limit),page:String(cfg.page||1)});
+  const r = await extra.request('https://api.github.com/search/issues?'+p,cfg);
+  if (!r.ok) return r;
+  if(!Array.isArray(r.data.items)) return { status:r.status,error:'unexpected_github_shape',candidates:[] };
+  const rows = r.data.items.filter(x=>/^https:\/\/github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+$/.test(x.html_url||'')).map(x=>({...row('github',x.id,x.html_url,x.created_at,x.title,x.body,x.user?.login),updatedAt:x.updated_at}));
+  return result(r,rows,r.data.items.length===cfg.limit && (cfg.page||1)*cfg.limit<Math.min(r.data.total_count||0,1000)?(cfg.page||1)+1:null,r.data.incomplete_results?'GitHub response incomplete':undefined);
+}
+async function devto(query,cfg) {
+  const tag=cfg.tag?.toLowerCase();
+  if(!tag || !/^[a-z0-9]{1,40}$/.test(tag)) return {status:'browser_or_connector_required',note:'use --tag for the public DEV feed, or index for arbitrary keywords',candidates:[]};
+  const r=await extra.request(`https://dev.to/api/articles?tag=${enc(tag)}&per_page=${cfg.limit}&page=${cfg.page||1}`,cfg);
+  if(!r.ok)return r;if(!Array.isArray(r.data))return {status:r.status,error:'unexpected_dev_shape',candidates:[]};
+  const words=query.toLowerCase().split(/\s+/).filter(w=>w.length>1);
+  const rows=r.data.filter(x=>words.some(w=>`${x.title} ${x.description} ${x.tag_list}`.toLowerCase().includes(w))).map(x=>row('devto',x.id,x.url,x.published_at,x.title,'',x.user?.username)).filter(x=>x.url?.startsWith('https://dev.to/'));
+  return result(r,rows,r.data.length===cfg.limit?(cfg.page||1)+1:null,'Tag feed only; open posts for their full text and comments.');
+}
+async function polymarket(query,cfg) {
+  const r=await extra.request('https://gamma-api.polymarket.com/public-search?'+new URLSearchParams({q:query,limit_per_type:String(cfg.limit),search_profiles:'false'}),cfg);
+  if(!r.ok)return r;if(!Array.isArray(r.data.events))return {status:r.status,error:'unexpected_or_empty_market_shape',candidates:[]};
+  return result(r,r.data.events.filter(x=>/^[a-z0-9-]+$/i.test(x.slug||'')).slice(0,cfg.limit).map(x=>({...row('polymarket',x.id,'https://polymarket.com/event/'+x.slug,x.creationDate||x.createdAt,x.title,x.description,''),evidenceKind:'market_context'})),null,'Market descriptions are context, not personal testimony.');
+}
+async function collect(fn,query,cfg) {
+  const pages=Math.min(5,cfg.pages||1), candidates=[], seen=new Set(); let last;
+  for(let page=1;page<=pages;page++) {
+    last=await fn(query,{...cfg,page});
+    for(const r of last.candidates||[]) if(r.url&&!seen.has(r.url)){seen.add(r.url);candidates.push(r);}
+    if(last.error||last.backoffSeconds||last.status===429||!(last.cursor||last.hasMore)) break;
+  }
+  return {...last,candidates,partial:!!(last?.partial||last?.hasMore||last?.error&&candidates.length)};
+}
+const publicSources={github,devto,polymarket,lemmy:extra.lemmySearch,stackexchange:extra.stackSearch,discourse:extra.discourseSearch};
+module.exports={publicSources,collect};

@@ -2,7 +2,7 @@
 'use strict';
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { existsSync } = require('node:fs');
+const { existsSync,readFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -10,12 +10,19 @@ const { parseArgs } = require('node:util');
 const native = require('./people-research-native');
 const remote = require('./transcript-batch');
 const extra = require('./extra-adapters');
+const {catalog, core, plan} = require('./sources');
+const {publicSources, collect} = require('./public-sources');
+const {mediaTarget} = require('./media-targets');
+const {quote} = require('./markets');
 const run = promisify(execFile);
 const bin = path.resolve(__dirname, '../.people-research/venv/bin');
 const yt = path.join(bin, 'yt-dlp');
 const python = path.join(bin, 'python');
+function whisperPython() {
+  if (process.env.WHISPER_PYTHON) return process.env.WHISPER_PYTHON;
+  try { return readFileSync(path.resolve(bin,'../../whisper-python'),'utf8').trim() || python; } catch { return python; }
+}
 const cfg = { attempts: 1, timeoutMs: 12000, minDelayMs: 600 };
-const tools = { youtube: 'youtube.com', tiktok: 'tiktok.com', instagram: 'instagram.com', facebook: 'facebook.com', x: 'x.com', reddit: 'reddit.com', threads: 'threads.com', linkedin: 'linkedin.com', bluesky: 'bsky.app', hackernews: 'news.ycombinator.com' };
 const nativeSources = { tiktok: native.tiktokSearch, reddit: native.collectRedditPages, bluesky: native.collectBlueskyPages, hackernews: native.collectHnPages };
 const ytdlpFlags = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '12', '--retries', '0', '--js-runtimes', 'node'];
 const json = x => console.log(JSON.stringify(x, null, 2));
@@ -31,11 +38,11 @@ async function doctor(probe) {
   async function check(exe, args) { try { return (await run(exe, args, { timeout: 5000 })).stdout.trim() || true; } catch { return false; } }
   const [ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg] = await Promise.all([
     check(yt, ['--version']), check(path.join(bin, 'gallery-dl'), ['--version']),
-    check(python, ['-c', 'import youtube_transcript_api']), check(python, ['-c', 'import faster_whisper']), check('ffmpeg', ['-version'])
+    check(python, ['-c', 'import youtube_transcript_api']), check(whisperPython(), ['-c', 'import faster_whisper, yt_dlp']), check('ffmpeg', ['-version'])
   ]);
   const tests = { native: await native.selfTest(), adapters: extra.selfTest(), remote: await remote.selfTest() };
-  return { mode: ytDlp ? 'cli_with_media_tools' : 'native_cli_only', tools: { node: process.version, ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg: !!ffmpeg }, tests,
-    live: probe ? await discover('public libraries', ['youtube', 'tiktok', 'reddit', 'bluesky', 'hackernews'], { limit: 3, pages: 1 }) : 'not_run',
+  return { mode: ytDlp ? 'cli_with_media_tools' : 'native_cli_only', tools: { node: process.version, ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg: !!ffmpeg, anonymousBrowserPackage: existsSync(path.resolve(bin,'../../browser/node_modules/playwright-core/package.json')) }, tests, whisperModelCachePresent: existsSync(path.resolve(bin,'../../models')),
+    live: probe ? await discover('public libraries', ['youtube', 'tiktok', 'reddit', 'bluesky', 'hackernews', 'github', 'lemmy', 'stackexchange'], { limit: 3, pages: 1 }) : 'not_run',
     note: 'Install/self-tests do not prove live platform coverage. Browser/connector access is checked by your agent. Whisper first use downloads a model.' };
 }
 async function youtubeSearch(query, limit) {
@@ -49,15 +56,31 @@ async function youtubeSearch(query, limit) {
   } catch (e) { return processError(e); }
 }
 async function discover(query, sources, options) {
-  return Object.fromEntries(await Promise.all(sources.map(async source => {
-    const indexQuery = `site:${tools[source]} ${query}`;
-    let result;
+  const out = {};
+  const days = options.days || 30;
+  const since = options.since || new Date(Date.now() - days*86400000).toISOString().slice(0,10);
+  const opts = { ...cfg, ...options, since };
+  // Bound cross-host fan-out. For each source retain its own outcome and next route.
+  for (let offset=0;offset<sources.length;offset+=5) await Promise.all(sources.slice(offset,offset+5).map(async source => {
+    const next = { ...plan(source,query,days), after: since, ...(opts.until?{before:opts.until}:{}) };
+    let r;
     try {
-      result = source === 'youtube' ? await youtubeSearch(query, options.limit) : nativeSources[source] ? await nativeSources[source](query, { ...cfg, ...options }) : { status: 'browser_or_connector_required' };
-    } catch { result = { status: 'unavailable', error: 'collector_failed' }; }
-    const coverage = result.candidates?.length ? (result.partial ? 'partial' : 'retrieved') : result.error || result.errors?.length ? 'unavailable' : result.status === 'browser_or_connector_required' ? 'browser_or_connector_required' : 'no_results';
-    return [source, { ...result, coverage, fallback: { try: 'installed connector or site UI; then web index; verify primary links', indexQuery } }];
-  })));
+      r = source === 'youtube' ? await youtubeSearch(query, opts.limit) : nativeSources[source] ? await nativeSources[source](query, opts)
+          : publicSources[source] ? await collect(publicSources[source],query,opts)
+          : source==='mastodon' && opts.tag ? await extra.mastodonTag(opts.tag,opts)
+          : { status: 'browser_or_connector_required' };
+    } catch { r = { status: 'unavailable', error: 'collector_failed' }; }
+    if(source==='reddit' && opts.subreddit && !r.candidates?.length && !r.errors?.some(e=>e.status===429)) {
+      const archive=await extra.arcticSearch(query,opts);
+      if(archive.candidates?.length)r={...r,...archive,partial:true,note:'Scoped archive discovery only; verify every selected item on its current originating thread.'};
+    }
+    const errorStatus = r.errors?.at(-1)?.status;
+    const access = r.retrievalStatus==='rate_limited'||r.status===429||errorStatus===429?'rate_limited':r.retrievalStatus==='blocked'||[401,403].includes(r.status)||[401,403].includes(errorStatus)?'blocked':null;
+    const candidates = (r.candidates || []).filter(x=>!x.date || Date.parse(x.date)>=Date.parse(since) && (!opts.until || Date.parse(x.date)<Date.parse(opts.until)+86400000)).map(x=>({...x,dateStatus:x.date?'known':'date_unknown'}));
+    const coverage = candidates.length ? (r.partial ? 'partial' : 'retrieved') : access || (r.status==='browser_or_connector_required'?'browser_or_connector_required':r.error||r.errors?.length||r.status==='tool_unavailable'?'unavailable':'no_results');
+    out[source] = { ...r, candidates, coverage, fallback: { ...next, indexQuery:next.indexQueries[0] } };
+  }));
+  return Object.fromEntries(sources.map(source=>[source,out[source]]));
 }
 async function captions(target, language) {
   if (!existsSync(yt)) return missing('yt_dlp_not_installed');
@@ -76,9 +99,10 @@ async function captions(target, language) {
   finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 async function pyJson(script, args, timeout, env = process.env) {
-  if (!existsSync(python)) return missing('python_venv_not_installed');
+  const executable=script==='local-video-transcribe.py'?whisperPython():python;
+  if (!existsSync(executable) && executable.includes(path.sep)) return missing('python_runtime_not_installed');
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'people-research-python-'));
-  try { return JSON.parse((await run(python, [path.join(__dirname, script), ...args], { timeout, env: { ...env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, maxBuffer: 4e6 })).stdout); }
+  try { return JSON.parse((await run(executable, [path.join(__dirname, script), ...args], { timeout, env: { ...env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }, maxBuffer: 4e6 })).stdout); }
   catch (e) { return processError(e); }
   finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }
@@ -94,10 +118,10 @@ async function batch(input, options, deps = defaultDeps) {
   const out = new Array(input.length), seen = new Map(), targets = [];
   for (let i = 0; i < input.length; i++) {
     const row = typeof input[i] === 'string' ? { url: input[i] } : input[i] || {};
-    const v = remote.validate(row.url, null, { videoValidated: row.videoValidated === true });
+    const v = mediaTarget(row.url, row.videoValidated === true);
     if (!v.ok) { out[i] = { inputIndex: i, status: 'rejected', error: v.error }; continue; }
     const first = seen.get(v.key);
-    if (first) { first.duplicates.push(i); continue; }
+    if (first) { first.duplicates.push(i); first.publicValidated ||= row.publicValidated === true; continue; }
     const t = { ...v, publicValidated: row.publicValidated === true, videoValidated: row.videoValidated === true, index: i, duplicates: [], attempts: [] };
     seen.set(v.key, t);
     targets.push(t);
@@ -128,7 +152,7 @@ async function batch(input, options, deps = defaultDeps) {
     if (deps === defaultDeps) await new Promise(resolve => setTimeout(resolve, 700));
   }
   for (const t of targets.slice(options.limit)) finish(t, { status: 'deferred', error: 'batch_limit' });
-  const eligible = pending.filter(t => options.remote && t.publicValidated && t.attempts.some(x => x.status !== 'tool_unavailable') && !deferredPlatforms.has(t.platform));
+  const eligible = pending.filter(t => options.remote && t.remoteSupported !== false && t.publicValidated && t.attempts.some(x => x.status !== 'tool_unavailable') && !deferredPlatforms.has(t.platform));
   const remoteRows = eligible.length ? await deps.remoteBatch(eligible.map(t => ({ url: t.url, videoValidated: t.videoValidated, publicValidated: true, nativeMiss: true, lang: options.language })), { approvedPublicProcessing: true, maxUrls: 10, concurrency: 1, staggerMs: 1000, attempts: 1 }) : [];
   const results = new Map(eligible.map((t,i) => [t, remoteRows[i]]));
   let whisperUsed = 0;
@@ -240,21 +264,40 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--sources youtube,tiktok,...] | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | markets --symbol ETF:SPY | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    live: { type: 'boolean' }, query: { type: 'string' }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' },
+    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }
   } });
   const number = (x, def, max) => { const n = x === undefined ? def : Number(x); if (!Number.isInteger(n) || n < 1 || n > max) throw Error(`expected integer in 1..${max}`); return n; };
+  if (command === 'markets') {
+    if (!values.symbol?.length || values.symbol.length>10) throw Error('provide one to ten --symbol arguments');
+    const rows=[]; for (const symbol of new Set(values.symbol)) rows.push(await quote(symbol,cfg)); return json(rows);
+  }
   if (command === 'doctor') return json(await doctor(values.live));
-  if (command === 'discover') {
-    const query = values.query?.trim();
-    if (!query || query.length > 250 || /[\r\n]/.test(query)) throw Error('provide a one-line --query of up to 250 characters');
-    const sources = [...new Set((values.sources || Object.keys(tools).join(',')).split(',').map(x => x.trim()))];
-    if (sources.some(s => !Object.hasOwn(tools, s))) throw Error('unknown source');
+  if (command === 'discover' || command === 'browser-plan') {
+    const queries=[...new Set((values.query||[]).map(x=>x.trim()))];
+    if(!queries.length||queries.length>8||queries.some(q=>!q||q.length>250||/[\r\n]/.test(q))) throw Error('supply one to eight one-line --query options of up to 250 characters');
+    const sources = values.sources==='all' ? Object.keys(catalog) : values.sources ? [...new Set(values.sources.split(',').map(x => x.trim()))] : core;
+    if (sources.some(s => !Object.hasOwn(catalog, s))) throw Error('unknown source');
+    const days = number(values.days,30,3650);
+    if(values.subreddit&&!/^[A-Za-z0-9_]{1,21}$/.test(values.subreddit)) throw Error('use --subreddit without the r/ prefix');
     for (const d of [values.since, values.until].filter(Boolean)) if (!/^\d{4}-\d\d-\d\d$/.test(d) || !Number.isFinite(Date.parse(d))) throw Error('use YYYY-MM-DD for dates');
-    return json(await discover(query, sources, { limit: number(values.limit, 10, 25), pages: number(values.pages, 2, 5), since: values.since, until: values.until }));
+    if(values.since && values.until && values.since>values.until) throw Error('--since must be on or before --until');
+    if (command === 'browser-plan') return json(queries.length===1?sources.map(source=>plan(source,queries[0],days)):queries.map(query=>({query,rows:sources.map(source=>plan(source,query,days))})));
+    const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,tag:values.tag,subreddit:values.subreddit};
+    if(queries.length===1)return json(await discover(queries[0],sources,opts));
+    const seen=new Set(), defer=new Set(), results=[];
+    for(const query of queries){
+      const rows=await discover(query,sources.filter(s=>!defer.has(s)),opts);
+      for(const [source,r] of Object.entries(rows)){
+        if(r.coverage==='rate_limited'||r.status===429||r.errors?.some(e=>e.status===429)||r.backoffSeconds)defer.add(source);
+        r.newCandidates=(r.candidates||[]).filter(x=>{const key=source+':'+(x.id||x.url);if(seen.has(key))return false;seen.add(key);return true;});
+      }
+      results.push({query,sources:rows,deferred:[...defer]});
+    }
+    return json({queries:results,uniqueCandidates:seen.size});
   }
   if (command === 'transcripts') {
     if (!/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/.test(values.language) || !['tiny','base','small'].includes(values.model)) throw Error('invalid language or model');

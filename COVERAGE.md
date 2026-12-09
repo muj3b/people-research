@@ -1,0 +1,34 @@
+# Coverage without an account
+
+People Research is a public social-research workflow, not a private firehose. No social login, API key, trial, or paid search service is part of setup. Native endpoints, signed-out browser views, and local inference have different coverage. A provider can independently gate a feature by location, network, item, or quota. Name the feature and route you verified, not merely the platform. The host AI may have its own usage costs.
+
+| Group | Sources | Free routes and limits |
+|---|---|---|
+| Major socials | YouTube, TikTok, Instagram, Facebook, Reddit, X, Threads, LinkedIn, Bluesky, Pinterest, Snapchat | Native public browser or connector first. Use `discover` where wired and `browser-plan` for exact URLs and site queries. Search/index hits are candidates until opened. The main speech batch supports YouTube, TikTok, Instagram and Facebook; Instagram/Facebook comments are not guaranteed anonymously. No DMs or private groups. |
+| Communities and dev | Hacker News, GitHub, DEV Community, Stack Exchange, Lemmy, Mastodon, Discourse, Digg, Tumblr, Truth Social | Keyless HN, GitHub issues/PRs, Stack Exchange, Lemmy, optional DEV tags and Mastodon hashtag routes. Use public thread or forum RSS/JSON, signed-out browser, or index for the rest. GitHub discussions use public pages; no private repos. |
+| Public media and messages | Vimeo, Dailymotion, Twitch, Rumble, SoundCloud, Telegram | Public pages and exposed media only. Caption/local ASR routes where the extractor can actually read audio. Telegram uses public named-channel `/s/` previews and no bot token; no private chats. |
+| Finance, reviews and contextual evidence | Stocks, ETFs, crypto, StockTwits, Yahoo Finance, Polymarket, Trustpilot, Amazon reviews, Substack, Medium, DripStack, Meta Ads, Techmeme, arXiv, patents and public careers pages | `markets` reads anonymous Yahoo Finance, Stooq fallback or Coinbase spot. Use public discussion pages/index for commentary, not market prices as sentiment. Reviews/ads and contextual sources supplement socials; read only public evidence, not logged-in or paid-only views. |
+| Other English-language platforms | Relevant public publications, forums and communities not named above | Use native search/feed or signed-out pages; discover primary links through the host index. `browser.js` intentionally restricts automated navigation to the named catalog, while a host browser can inspect other relevant public sites. |
+
+## Runtime differences
+
+- **Browser and terminal:** Use the strongest available public route for each feature. `setup.sh --whisper --browser` can prepare local inference and a fresh-profile browser if the host allows both. The browser runner doesn't use saved sessions. It returns candidate text/links, not complete posts or captions by assumption.
+- **Terminal, no browser:** Native discovery/feeds, verified-link transcript batches, local ASR, market data, and the wired comment/slide collectors can still work. Native UI-only search, gated replies, or visual slide inspection remain unavailable without some other suitable host tool. Don't imply a JSON plan has already been executed.
+- **Browser, no terminal:** Browse native pages, read captions and public visible text or use a currently free paste-link transcript form for eligible public videos. No local Whisper unless a separate host tool provides it.
+- **Neither browser, terminal, nor usable network connector:** The agent can explain the workflow, but cannot set it up or do independent source research.
+
+## Competitor scope checked
+
+- [Last 30 Days, inspected `7b4eb89`](https://github.com/mvanhorn/last30days-skill/blob/7b4eb89/README.md): some routes are keyless; some depend on optional API keys, authentication or third-party tools. People Research covers the English-language source categories through the appropriate public routes, but does not call paid synthesis, offer paid proxy access, or claim parity inside account gates.
+- [Agent Reach, inspected `8d9ecc1`](https://github.com/Panniantong/Agent-Reach/blob/8d9ecc1/README.md): compares on public social, GitHub, YouTube and web routes. Chinese-language platforms are intentionally excluded. Username hunting and account profiling tools are not the same use case.
+
+## Signed-out smoke test (Dec 8, 2026)
+
+The terminal ran with an empty HOME and no credentials in its environment; browser automation made fresh anonymous contexts. On that network:
+
+- Terminal: retrieved YouTube discovery, timed captions and comments; Hacker News stories/comments; GitHub issues/PRs; DEV tag, Lemmy and Stack Exchange candidates; and X text via the public mirror. The inspected Reddit RSS route returned HTTP 404 and the Bluesky public endpoint returned HTTP 403, so both need alternate discovery there.
+- Browser: public visible text on the tested GitHub, Hacker News, TikTok, and YouTube pages. The tested Instagram Reel exposed links but not useful text in that runner. The tested Facebook page showed a potential login gate. The tested Reddit/X browser routes did not yield verified content.
+- Speech fallback: the public-URL provider returned timed segments on the checked TikTok, Instagram, and Facebook videos without sign-in. It is optional and quota-limited, not an availability promise. Source text and provider provenance are distinct.
+- Markets: retrieved AAPL stock, SPY ETF, and BTC spot without API keys.
+
+This is a sampled route test, not a statement that all available posts, search filters, comments, captions, or slides work anonymously. Other catalog entries are workflows with fallback routes, not verified platform-wide results.

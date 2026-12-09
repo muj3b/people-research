@@ -15,24 +15,22 @@ Every research tool I opened wanted a key, a login, or money at some point. So I
 Paste this into an AI agent with browsing or terminal access. The agent does the setup and gives you a receipt.
 
 ```text
-Set up People Research from https://github.com/muj3b/people-research now, using your own workspace and tools. I want you to do the setup, not give me commands to run.
+Set up People Research from https://github.com/muj3b/people-research now. Do the work in your own workspace, not in my account or by giving me commands to run. Read the repo’s SKILL.md. People Research’s default is deep English-language research across public social media and communities, unless I ask for something narrower. Find out what people actually say in posts, comments, videos, podcasts, and slides. Research stocks, ETFs, and crypto too when relevant, with prices/odds separate from sentiment. Do not search Chinese-language platforms.
 
-If you have a terminal, clone the repo (or download and extract the latest main ZIP) into your own workspace, read SKILL.md, then from the repo root run `sh scripts/setup.sh --whisper` and `node scripts/people-research.js doctor --live`. Keep the setup location for later tasks. Do not use sudo, global installs, paid services, API keys, or new accounts. If optional tools cannot install, keep what works. If you cannot run a terminal at all, read SKILL.md on GitHub and follow its browser/connector mode instead of pretending you installed it.
+No login, saved cookies, API keys, paid tools, trials, or new accounts. If you can run commands, clone the repo or unpack a fresh main ZIP and run `sh scripts/setup.sh --whisper`; it checks for compatible tools that are already installed. Run `node scripts/people-research.js doctor --live`. Use your own signed-out browser for native pages. If you have a terminal but no browser tool, additionally try `sh scripts/setup.sh --browser` for the optional clean browser runner. If browsers are unavailable, keep the keyless terminal collectors and use public feeds, primary links, and media fallbacks. If you have only a browser or web tools, follow SKILL.md directly. If you have neither tools nor network, don't pretend you installed or verified anything.
 
-Exercise your available search/browser/connector routes too: check at least one real social post or video and say what you actually retrieved (e.g. post text or timed captions, not just a search snippet). For platforms you cannot test, say untested or blocked, not supported. Check if you can persist the workflow in your workspace; if not, say it is available in this chat only.
+On research jobs: build varied query batches, favor platform-native search/feeds and native captions, and keep track of each requested platform. On a miss, try the signed-out browser and the web index, verify original posts, then try the appropriate public feed, embed, mirror, local Whisper, or a free public-link transcription form if suitable. Use those forms only for verified public media and only if currently free without signup. Do not bypass restrictions, send private URLs outside the host, call descriptions transcripts, or report complete coverage when a source is gated. Read real comments and ordered slides where accessible. Cite permalink evidence and timestamps, include disagreements, and distinguish facts, firsthand experience, and prices. Never reduce the brief to whichever one platform is easiest.
 
-For future research, use the requested socials, search in batches, dedupe real URLs, and read the actual post, comments, transcript, or ordered slides. Start with native connectors/pages/captions. On a miss, try the documented fallbacks, including local Whisper on public media when permitted and available. For private or gated content, stop that route; use only existing user-authorized sessions if allowed. Never send private URLs to a provider. Disclose any platform gaps; don't silently swap sources or call metadata a transcript.
-
-Finish with a short setup receipt: working mode and location (or chat-only), what you tested live, optional tools unavailable, and anything only I can authorize. Then wait for my first research question.
+Before saying ready, report the setup mode/location (or this chat only), a live result such as actual post text or timed speech, whether local Whisper and the browser are available, and any unsigned-access gaps. Then wait for my question.
 ```
 
-A browser-only agent can follow the workflow but cannot install Whisper. Results depend on the tools and account access your agent actually has.
+Browser-only, terminal-only, and combined setups all have their own workflow. No repo account, social login, API key, or paid data service is required. Public availability varies by platform and network.
 
 ## How it works
 
 You ask a question. Anything. A product, a trend, a topic you care about.
 
-It searches the requested sources: YouTube, TikTok, Reddit, X, Instagram, Facebook, Threads, LinkedIn, Bluesky, Hacker News, and forums. Some routes use your agent’s browser or existing connectors.
+By default it researches people across English-language public socials, starting with the big platforms and extending to forums, communities, reviews, and creator media. It narrows when you ask it to. Stocks, ETFs, and crypto can add keyless market data, kept separate from opinions. [See platform routes and limits](COVERAGE.md).
 
 You get a brief you can actually read. Evidence, with links, in plain language, including when sources disagree.
 
@@ -55,13 +53,15 @@ You get a brief you can actually read. Evidence, with links, in plain language, 
 
 ## One honest note
 
-No repo account or API key is required. Some sites limit anonymous search, comments, or media access. The agent can use an existing, authorized browser session or report the gap. Nothing should submit private URLs or credentials to a third-party provider. No browser, terminal, or connector means a chat-only AI cannot run the workflow by itself.
+No repo account or API key is required. Some sites limit anonymous search, comments, or media access. The agent uses its signed-out browser or a keyless fallback, then reports the gap if neither works. Nothing should submit private URLs or credentials to a third-party provider. No browser, terminal, or connector means a chat-only AI cannot run the workflow by itself.
 
 ## What's inside
 
 - `SKILL.md`: the full skill your AI follows
 - `scripts/setup.sh`: portable setup and doctor
-- `scripts/people-research.js`: discovery, transcript batches, slides, and HN comments
+- `scripts/people-research.js`: discovery, transcript and comment batches, slides, and market data
+- `scripts/browser.js`: optional fresh-profile browser batches
+- `COVERAGE.md`: exact platform scope, competitor references, and anonymous limits
 - `SETUP_PROMPT.md`: the one prompt to copy
 - `intro.gif`: the intro animation above
 

@@ -14,7 +14,9 @@ def emit(status, **fields):
 
 def allowed(url):
     u = urlsplit(url)
-    hosts = ('youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 'facebook.com', 'fb.watch')
+    hosts = ('youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 'facebook.com', 'fb.watch',
+             'vimeo.com', 'dailymotion.com', 'rumble.com',
+             'twitch.tv', 'x.com', 'twitter.com', 'soundcloud.com')
     return (u.scheme == 'https' and not u.username and not u.password and u.port in (443, None)
             and any(u.hostname == h or u.hostname and u.hostname.endswith('.' + h) for h in hosts))
 
