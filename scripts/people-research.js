@@ -17,6 +17,7 @@ const {trade} = require('./trading');
 const kit=require('./research-kit');
 const ops=require('./operations');
 const dashboard=require('./dashboard');
+const { trends, day } = require('./trends');
 const run = promisify(execFile);
 const bin = path.resolve(__dirname, '../.people-research/venv/bin');
 const yt = path.join(bin, 'yt-dlp');
@@ -268,9 +269,9 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -303,6 +304,14 @@ async function main() {
     return json(await ops.resumable([...new Set(values.symbol)],(s,left)=>trade(s,{...cfg,...settings,timeoutMs:Math.min(10000,left)}),{command,settings,file:values.checkpoint,ttlMs:5*60000,seconds:number(values.seconds,90,300),maxItems:number(values.maxItems,20,20)}));
   }
   if (command === 'doctor') return json(await doctor(values.live));
+  if (command === 'trends') {
+    const queries=[...new Set((values.query||[]).map(q=>q.trim()))];
+    if(queries.length>6||queries.some(q=>!q||q.length>250||/[\r\n]/.test(q))) throw Error('use up to six one-line --query values of 250 characters max');
+    if(values.sources && values.sources!=='tiktok') throw Error('trends is TikTok-only');
+    const inputs = values.file || values.url?.length ? await readItems(values) : [];
+    if (!queries.length && !inputs.length) throw Error('supply at least one --query, --url, or --file');
+    return json(await trends({queries,inputs,since:values.since,until:values.until,days:number(values.days,7,3650),sort:values.sort,limit:number(values.limit,12,25),seconds:number(values.seconds,45,120)}));
+  }
   if (command === 'discover' || command === 'browser-plan') {
     const queries=[...new Set((values.query||[]).map(x=>x.trim()))];
     if(!queries.length||queries.length>8||queries.some(q=>!q||q.length>250||/[\r\n]/.test(q))) throw Error('supply one to eight one-line --query options of up to 250 characters');
@@ -310,7 +319,7 @@ async function main() {
     if (sources.some(s => !Object.hasOwn(catalog, s))) throw Error('unknown source');
     const days = number(values.days,30,3650);
     if(values.subreddit&&!/^[A-Za-z0-9_]{1,21}$/.test(values.subreddit)) throw Error('use --subreddit without the r/ prefix');
-    for (const d of [values.since, values.until].filter(Boolean)) if (!/^\d{4}-\d\d-\d\d$/.test(d) || !Number.isFinite(Date.parse(d))) throw Error('use YYYY-MM-DD for dates');
+    for (const d of [values.since, values.until].filter(Boolean)) if (day(d) === null) throw Error('use YYYY-MM-DD for dates');
     if(values.since && values.until && values.since>values.until) throw Error('--since must be on or before --until');
     if (command === 'browser-plan') return json(queries.length===1?sources.map(source=>plan(source,queries[0],days)):queries.map(query=>({query,rows:sources.map(source=>plan(source,query,days))})));
     const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,tag:values.tag,subreddit:values.subreddit};

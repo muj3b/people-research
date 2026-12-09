@@ -36,3 +36,9 @@ This is a sampled route test, not a statement that all available posts, search f
 ## Trading and Research Desk
 
 See [Research Desk](RESEARCH_DESK.md) for exact futures, continuous series, options, FX, rates, crypto derivatives, ETFs, and source-date controls. A no-key public futures page can return an expired snapshot; it is not a live exchange tick. Exact-contract availability, options chains, issuer docs, and holdings still depend on the originating host. Unsupported requests route to the original venue/issuer or another verified public source rather than a different product.
+
+## TikTok trends and the Monid comparison
+
+[Monid's Free Social API](https://freeapi.so/) lists a required free key, 50 calls/hour and 200/day across Reddit, TikTok and YouTube, and a 300/day total across all free tools. Its free endpoints include search, comments and available transcripts. [Rahul Singh's test of free TikTok search](https://x.com/rahul_singh07/status/2130370062418903186) reported relevance ordering and no date/sort parameters. Monid separately documents a [paid endpoint with date and sort options](https://monid.ai/blog/guides/tiktok-data-behind-an-ai-video-ad). This comparison applies to its Free Social API, not Monid's full catalog; we didn't create a Monid account or independently call that endpoint.
+
+People Research's [trend workflow](TRENDS.md) ranks a verified public sample, not all of TikTok. Original links, date window, observation time, source route, and missing-result counts make a result inspectable even when only part of the sample is accessible.

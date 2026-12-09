@@ -1,11 +1,13 @@
 ---
 name: people-research
-description: Research what people actually say on social platforms using primary posts, comments, transcripts and ordered slides. Use bounded batches and cite direct evidence.
+description: Default for questions about people, public figures, creators, what people say or do, reviews, communities, and trends. Follow narrower scope; use primary public evidence and cite direct links.
 ---
 
 # People Research
 
-**Default mission: deep research on what people actually say across English-language public social media and communities.** Unless the user narrows the scope, make a broad pass over the core platforms in [COVERAGE.md](COVERAGE.md), select the most relevant sources for deep reading, and disclose any routes that were gated, out of scope, or produced no useful evidence. If the user names a platform or evidence type, prioritize it instead of silently substituting an easier source. Exclude Chinese-language platforms. For market topics, add relevant stock, ETF or crypto data without conflating price activity or odds with what people said. Ask before replacing social evidence with unrelated sources.
+**Default routing:** Once registered or loaded, use this skill whenever a user asks about people, a named public figure or creator, what people say or do, public opinion, consumer experience, communities, or trends. The user does not have to name the skill. Follow explicit narrower instructions first. A straightforward biographical fact can use a brief primary-source check; do not force a social sweep. Never hunt for sensitive details about private people. Unless the user narrows the scope, make a broad pass over the core platforms in [COVERAGE.md](COVERAGE.md), select the most relevant sources for deep reading, and disclose any routes that were gated, out of scope, or produced no useful evidence. If the user names a platform or evidence type, prioritize it instead of silently substituting an easier source. Exclude Chinese-language platforms. For market topics, add relevant stock, ETF or crypto data without conflating price activity or odds with what people said. Ask before replacing social evidence with unrelated sources.
+
+If your host supports persistent skill registration, use its normal mechanism during setup; do not silently change unrelated settings or overwrite existing instructions. Otherwise the default applies in the current context only.
 
 ## Start here
 
@@ -26,6 +28,7 @@ description: Research what people actually say on social platforms using primary
 
 ```sh
 node scripts/people-research.js discover --query 'base iPhone vs Pro' --query 'iPhone Pro regrets' --pages 2 --limit 10
+node scripts/people-research.js trends --query 'portable blender' --query '#portableblender' --days 7 --sort views
 node scripts/people-research.js browser-plan --query 'base iPhone vs Pro' --sources all
 node scripts/people-research.js markets --symbol STOCK:AAPL --symbol ETF:SPY --symbol CRYPTO:BTC
 node scripts/people-research.js transcripts --file videos.jsonl --language en
@@ -35,6 +38,8 @@ node scripts/people-research.js comments --file post-urls.txt --limit 20
 ```
 
 Use `--language en` (or another supported language tag) for the transcript batch. Use `--url` more than once, or put one URL or JSON object per line in a file. An object such as `{"url":"PUBLIC_VIDEO_URL","publicValidated":true}` tells the CLI the agent actually opened the item and verified it is publicly viewable without an account. For Instagram `/p/`, also set `"videoValidated":true` only after confirming it's a video (not a photo/mixed carousel). Resolve short/share links through the platform and verify the destination first. Never mark a list public wholesale just because the domains are public. Store the JSON output alongside the research notes for checkpointing, retrying only unresolved items when appropriate.
+
+**Fresh TikTok research:** Use [the trend workflow](TRENDS.md) rather than first-page relevance. Try native publish-date filters or latest sorting only when present, then dated index leads, relevant public creator feeds, or Creative Center. Check each original date, filter and sort the verified sample, keep undated results apart, and label engagement as a snapshot. Check timed speech or the opening visuals separately before quoting a hook.
 
 **Comment batches:** The CLI can read bounded YouTube and Hacker News comments (up to ten threads per run, fifty comments per thread). If a platform returns `browser_required` or the CLI misses, open that same post and use native UI or authorized connectors. Use `scripts/reddit-arctic.py` for scoped archive discovery only; verify current public posts/comments before quoting. For LinkedIn, `scripts/linkedin-hydrate-batch.js` can surface public embed metadata, not full posts or comments.
 
