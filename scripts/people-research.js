@@ -50,7 +50,7 @@ async function doctor(probe) {
     check(python, ['-c', 'import youtube_transcript_api']), check(whisperPython(), ['-c', 'import faster_whisper, yt_dlp']), check('ffmpeg', ['-version']), check('tesseract',['--version'])
   ]);
   const tests = { native: await native.selfTest(), adapters: extra.selfTest(), remote: await remote.selfTest() };
-  let revision=null;try{revision=(await run('git',['-C',path.resolve(__dirname,'..'),'rev-parse','HEAD'],{timeout:4000})).stdout.trim();}catch{}
+  const revision=await ops.revision();
   return { revision, mode: ytDlp ? 'cli_with_media_tools' : 'native_cli_only', tools: { node: process.version, ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg: !!ffmpeg, tesseract: !!tesseract, anonymousBrowserPackage: existsSync(path.resolve(bin,'../../browser/node_modules/playwright-core/package.json')) }, tests, whisperModelCachePresent: existsSync(path.resolve(bin,'../../models')),
     live: probe ? await discover('public libraries', ['youtube', 'tiktok', 'reddit', 'bluesky', 'hackernews', 'github', 'lemmy', 'stackexchange'], { limit: 3, pages: 1 }) : 'not_run',
     note: 'Install/self-tests do not prove live platform coverage. Browser/connector access is checked by your agent. Whisper first use downloads a model.' };
@@ -207,7 +207,7 @@ async function slides(url) {
   const imageList = p.slides.map(x => ({ index: x.index, url: x.url })).filter(x => {
     try { const u = new URL(x.url); return u.protocol === 'https:' && !u.port && !u.username && !u.password && /(^|\.)(tiktokcdn(?:-us|-eu)?\.com|tiktokv\.com|byteoversea\.com)$/.test(u.hostname); } catch { return false; }
   });
-  if (String(p.id) !== id || !imageList.length || imageList.some((x,i) => x.index !== i) || imageList.length !== p.slides.length) return { status: 'browser_required', note: 'Could not confirm complete native order.' };
+  if (String(p.id) !== id || !imageList.length || imageList.some((x,i) => x.index !== i) || imageList.length !== p.expectedSlideCount) return { status: 'browser_required', note: 'Could not confirm complete native order.' };
   return { status: 'ordered_image_links', url, slides: imageList, note: 'Open each image to read it. The links alone are not slide evidence.' };
 }
 async function posts(inputs, limit) {

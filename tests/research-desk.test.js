@@ -62,3 +62,15 @@ test('third-party route rejection cannot abort a bounded batch',async()=>{
 test('second continuous quote cannot use first continuous history',async()=>{
  const x=await t.trade('HISTORY:ES2!',{...clean,fetchImpl:()=>{throw Error('wrong feed');}});assert.equal(x.status,'unavailable');assert.equal(x.symbol,'ES2!');
 });
+
+test('pinned releases report their own valid SHA; unpinned nested folders do not inherit a revision',async t=>{
+ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+ const p=await fs.mkdtemp(path.join(os.tmpdir(),'pr-revision-test-'));
+ t.after(()=>fs.rm(p,{recursive:true,force:true}));
+ const file=path.join(p,'UPSTREAM_COMMIT'), expected='a'.repeat(40);
+ await fs.writeFile(file,expected+'\n');
+ assert.equal(await o.revision(p),expected);
+ await fs.writeFile(file,'invalid');
+ assert.equal(await o.revision(p),null);
+ assert.equal(await o.revision(path.join(__dirname,'../scripts')),null);
+});

@@ -32,7 +32,7 @@ Save the JSON output from `trading` as `markets.json` if desired. For a dashboar
 | `slide-ocr --dir ordered-images` | Run existing Tesseract on `01.png`, `02.png`, etc. Use native slide order and inspect actual images; if Tesseract is missing use host vision. |
 | `changes --before last-run.jsonl --file this-run.jsonl` | Diff stable record IDs; missing from a new sample does not mean deleted. |
 | `coverage --live --sources youtube,tiktok,reddit` | Probe keyless discovery and log signed-out browser observations from a JSONL `--file`. Untested routes stay untested. |
-| `update` / `update --apply` | Check main or fast-forward an unmodified canonical `main`; preserve user changes and diverged branches. For reproducibility pin an explicit verified commit. |
+| `update` / `update --apply` | Check main or fast-forward an unmodified canonical `main`; preserve user changes and diverged branches. Pinned host bundles report their own revision and must be refreshed through the host install rather than overwritten in place. For reproducibility pin an explicit verified commit. |
 | `recover --query 'Mar 2027 crude futures'` | Check the installed revision and return a bounded next-route plan. The agent still verifies the official source and actually runs the plan. |
 
 Evidence JSONL example:

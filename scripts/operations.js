@@ -7,14 +7,43 @@ const {promisify}=require('node:util');
 const {hash,atomic}=require('./research-kit');
 const exec=promisify(execFile), ROOT=path.resolve(__dirname,'..');
 const canonical='https://github.com/muj3b/people-research.git';
+async function pinnedRevision(root=ROOT){
+ try{
+  const pin=path.join(root,'UPSTREAM_COMMIT'), st=await fs.lstat(pin);
+  if(!st.isFile()||st.size>128)return null;
+  const value=(await fs.readFile(pin,'utf8')).trim();
+  return /^[0-9a-f]{40}$/.test(value)?value:null;
+ }catch{return null;}
+}
+async function revision(root=ROOT){
+ const pinned=await pinnedRevision(root);if(pinned)return pinned;
+ try{
+  await fs.lstat(path.join(root,'.git'));
+  const result=(await exec('git',['-C',root,'rev-parse','HEAD'],{timeout:4000})).stdout.trim();
+  return /^[0-9a-f]{40}$/.test(result)?result:null;
+ }catch{return null;}
+}
 async function update(apply=false){
  const git=async (...args)=>(await exec('git',['-C',ROOT,...args],{timeout:20000,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}})).stdout.trim();
  const next=['Use the latest public main ZIP in a separate workspace if none is writable.','Run sh scripts/setup.sh --check; install only missing optional tools.','Try a public native browser, indexed primary link, original issuer/exchange, or another verified keyless provider.','Run one representative sample and keep an access/attempt log. Never retry a gate or fabricate results.'];
+ const currentPin=await pinnedRevision();
+ const checkLatest=async ()=>(await git('ls-remote',canonical,'refs/heads/main')).split(/\s/)[0];
+ if(currentPin){
+  try{
+   const latest=await checkLatest();
+   if(/^[0-9a-f]{40}$/.test(latest)){
+    const status=currentPin===latest?'current':apply?'manual_update_only':'update_available';
+    return {status,current:currentPin,latest,installation:'pinned_bundle',next:['Update this bundle through the host installation workflow; do not overwrite its custom skill instructions.',...next]};
+   }
+  }catch{}
+  return {status:'update_unavailable',current:currentPin,installation:'pinned_bundle',next};
+ }
  try{
+  await fs.lstat(path.join(ROOT,'.git'));
   const remote=await git('remote','get-url','origin');
   const current=await git('rev-parse','HEAD'), selected=await git('branch','--show-current');
   if(!['https://github.com/muj3b/people-research','https://github.com/muj3b/people-research.git'].includes(remote))return {status:'manual_update_only',current,next};
-  const latest=(await git('ls-remote',canonical,'refs/heads/main')).split(/\s/)[0];
+  const latest=await checkLatest();
   if(!/^[0-9a-f]{40}$/.test(latest))return {status:'update_unavailable',current,next};
   if(current===latest)return {status:'current',current,next};
   if(!apply)return {status:'update_available',current,latest,next};
@@ -58,4 +87,4 @@ async function auditJson(data,cfg={}){
  const rows=Array.isArray(data)?data:[]; if(rows.length>1000)throw Error('at most 1000 records');
  return {recordCount:rows.length,mode:'prepare_primary_links_for_host_live_verification',audits:rows.map(require('./research-kit').audit).filter(Boolean)};
 }
-module.exports={update,recovery,resumable,slideOcr,auditJson};
+module.exports={update,revision,recovery,resumable,slideOcr,auditJson};
