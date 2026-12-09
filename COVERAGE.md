@@ -32,3 +32,7 @@ The terminal ran with an empty HOME and no credentials in its environment; brows
 - Markets: retrieved AAPL stock, SPY ETF, and BTC spot without API keys.
 
 This is a sampled route test, not a statement that all available posts, search filters, comments, captions, or slides work anonymously. Other catalog entries are workflows with fallback routes, not verified platform-wide results.
+
+## Trading and Research Desk
+
+See [Research Desk](RESEARCH_DESK.md) for exact futures, continuous series, options, FX, rates, crypto derivatives, ETFs, and source-date controls. A no-key public futures page can return an expired snapshot; it is not a live exchange tick. Exact-contract availability, options chains, issuer docs, and holdings still depend on the originating host. Unsupported requests route to the original venue/issuer or another verified public source rather than a different product.

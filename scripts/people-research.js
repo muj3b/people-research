@@ -13,7 +13,10 @@ const extra = require('./extra-adapters');
 const {catalog, core, plan} = require('./sources');
 const {publicSources, collect} = require('./public-sources');
 const {mediaTarget} = require('./media-targets');
-const {quote} = require('./markets');
+const {trade} = require('./trading');
+const kit=require('./research-kit');
+const ops=require('./operations');
+const dashboard=require('./dashboard');
 const run = promisify(execFile);
 const bin = path.resolve(__dirname, '../.people-research/venv/bin');
 const yt = path.join(bin, 'yt-dlp');
@@ -36,12 +39,13 @@ function processError(e) {
 const blocked = r => ['blocked', 'rate_limited', 'auth_required', 'forbidden'].includes(r?.status);
 async function doctor(probe) {
   async function check(exe, args) { try { return (await run(exe, args, { timeout: 5000 })).stdout.trim() || true; } catch { return false; } }
-  const [ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg] = await Promise.all([
+  const [ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg, tesseract] = await Promise.all([
     check(yt, ['--version']), check(path.join(bin, 'gallery-dl'), ['--version']),
-    check(python, ['-c', 'import youtube_transcript_api']), check(whisperPython(), ['-c', 'import faster_whisper, yt_dlp']), check('ffmpeg', ['-version'])
+    check(python, ['-c', 'import youtube_transcript_api']), check(whisperPython(), ['-c', 'import faster_whisper, yt_dlp']), check('ffmpeg', ['-version']), check('tesseract',['--version'])
   ]);
   const tests = { native: await native.selfTest(), adapters: extra.selfTest(), remote: await remote.selfTest() };
-  return { mode: ytDlp ? 'cli_with_media_tools' : 'native_cli_only', tools: { node: process.version, ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg: !!ffmpeg, anonymousBrowserPackage: existsSync(path.resolve(bin,'../../browser/node_modules/playwright-core/package.json')) }, tests, whisperModelCachePresent: existsSync(path.resolve(bin,'../../models')),
+  let revision=null;try{revision=(await run('git',['-C',path.resolve(__dirname,'..'),'rev-parse','HEAD'],{timeout:4000})).stdout.trim();}catch{}
+  return { revision, mode: ytDlp ? 'cli_with_media_tools' : 'native_cli_only', tools: { node: process.version, ytDlp, galleryDl, youtubeCaptions, whisper, ffmpeg: !!ffmpeg, tesseract: !!tesseract, anonymousBrowserPackage: existsSync(path.resolve(bin,'../../browser/node_modules/playwright-core/package.json')) }, tests, whisperModelCachePresent: existsSync(path.resolve(bin,'../../models')),
     live: probe ? await discover('public libraries', ['youtube', 'tiktok', 'reddit', 'bluesky', 'hackernews', 'github', 'lemmy', 'stackexchange'], { limit: 3, pages: 1 }) : 'not_run',
     note: 'Install/self-tests do not prove live platform coverage. Browser/connector access is checked by your agent. Whisper first use downloads a model.' };
 }
@@ -264,16 +268,39 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | markets --symbol ETF:SPY | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
     live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
-    whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }
+    whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
   const number = (x, def, max) => { const n = x === undefined ? def : Number(x); if (!Number.isInteger(n) || n < 1 || n > max) throw Error(`expected integer in 1..${max}`); return n; };
-  if (command === 'markets') {
-    if (!values.symbol?.length || values.symbol.length>10) throw Error('provide one to ten --symbol arguments');
-    const rows=[]; for (const symbol of new Set(values.symbol)) rows.push(await quote(symbol,cfg)); return json(rows);
+  const read=async(file)=>{if(!file)throw Error('missing --file or --before');return kit.read(file);};
+  if(command==='update')return json(await ops.update(values.apply));
+  if(command==='recover')return json({...(await ops.update(false)),recovery:ops.recovery(values.query?.[0])});
+  if(command==='slide-ocr'){if(!values.dir)throw Error('provide --dir');return json(await ops.slideOcr(values.dir));}
+  if(command==='dashboard'){if(!values.file)throw Error('provide --file with one JSON desk object');if((await fs.stat(values.file)).size>10e6)throw Error('desk file too large');return console.log(dashboard.render(JSON.parse(await fs.readFile(values.file,'utf8'))));}
+  if(command==='coverage'){
+    const query=values.query?.[0]||'public libraries';
+    const base=values.file?await read(values.file):[];
+    if(values.live){const src=values.sources?values.sources.split(','):core;if(src.some(s=>!Object.hasOwn(catalog,s)))throw Error('unknown source');const r=await discover(query,src,{limit:2,pages:1,timeoutMs:7000});for(const [source,x] of Object.entries(r))base.push({source,outcome:x.coverage,at:new Date().toISOString(),detail:{candidateCount:x.candidates.length,sourceError:x.error||x.errors?.at(-1)?.error||null}});}
+    return json(kit.coverage(query,base));
+  }
+  if(['research','audit','changes','compare-transcripts','overlap','roll-chart','speakers'].includes(command)){
+    const rows=await read(values.file);if(!Array.isArray(rows)||rows.length>1000)throw Error('expected 1,000 or fewer rows');
+    if(command==='audit')return json(await ops.auditJson(rows));
+    if(command==='changes')return json(kit.changes(await read(values.before),rows));
+    if(command==='compare-transcripts')return json(kit.compare(rows[0]?.text,rows[1]?.text));
+    if(command==='overlap')return json(kit.overlap(await read(values.before),rows));
+    if(command==='speakers')return json(kit.speakers(rows,await read(values.before)));
+    if(command==='roll-chart')return json(kit.rollChart(rows));
+    const report=kit.summary(rows);return values.format==='csv'?process.stdout.write(kit.csv(report.evidence)):json(report);
+  }
+  if (command === 'markets' || command==='trading') {
+    if (!values.symbol?.length || values.symbol.length>20) throw Error('provide one to twenty --symbol arguments');
+    if(values.expiry&&(!/^\d{4}-\d\d-\d\d$/.test(values.expiry)||!Number.isFinite(Date.parse(values.expiry))))throw Error('use YYYY-MM-DD for --expiry');
+    const settings={expiry:values.expiry,limit:number(values.limit,15,100)};
+    return json(await ops.resumable([...new Set(values.symbol)],(s,left)=>trade(s,{...cfg,...settings,timeoutMs:Math.min(10000,left)}),{command,settings,file:values.checkpoint,ttlMs:5*60000,seconds:number(values.seconds,90,300),maxItems:number(values.maxItems,20,20)}));
   }
   if (command === 'doctor') return json(await doctor(values.live));
   if (command === 'discover' || command === 'browser-plan') {
@@ -287,6 +314,7 @@ async function main() {
     if(values.since && values.until && values.since>values.until) throw Error('--since must be on or before --until');
     if (command === 'browser-plan') return json(queries.length===1?sources.map(source=>plan(source,queries[0],days)):queries.map(query=>({query,rows:sources.map(source=>plan(source,query,days))})));
     const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,tag:values.tag,subreddit:values.subreddit};
+    if(values.checkpoint||values.seconds||values.maxItems)return json(await ops.resumable(queries,async (query,left)=>{const results=await discover(query,sources,{...opts,timeoutMs:Math.min(12000,left)});return {status:Object.values(results).some(x=>x.candidates.length)?'retrieved':'no_results',query,results};},{command,settings:{opts,sources},file:values.checkpoint,seconds:number(values.seconds,90,300),maxItems:number(values.maxItems,8,8)}));
     if(queries.length===1)return json(await discover(queries[0],sources,opts));
     const seen=new Set(), defer=new Set(), results=[];
     for(const query of queries){
@@ -301,7 +329,12 @@ async function main() {
   }
   if (command === 'transcripts') {
     if (!/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/.test(values.language) || !['tiny','base','small'].includes(values.model)) throw Error('invalid language or model');
-    return json(await batch(await readItems(values), { ...values, limit: number(values.limit, 10, 25) }));
+    if(values.localOnly&&values.remote)throw Error('--localOnly cannot send URLs to remote providers');
+    const inputs=await readItems(values);
+    // Resume whole bounded batches without wasting completed provider work across restarts.
+    if(values.checkpoint&&values.remote)throw Error('checkpoint mode is local/native only; run remote as a separate bounded batch');
+    if(values.checkpoint){const settings={language:values.language,model:values.model,whisper:values.whisper,remote:values.remote,localOnly:values.localOnly};return json(await ops.resumable(inputs,async (item)=> (await batch([item],{...settings,limit:1}))[0],{command,settings,file:values.checkpoint,seconds:number(values.seconds,90,300),maxItems:number(values.maxItems,number(values.limit,10,25),25)}));}
+    return json(await batch(inputs,{...values,limit:number(values.limit,10,25)}));
   }
   if (command === 'comments') return json(await comments(await readItems(values), number(values.limit, 15, 50)));
   if (command === 'posts') return json(await posts(await readItems(values), number(values.limit, 10, 25)));

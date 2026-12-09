@@ -48,7 +48,7 @@ async function request(url,cfg={},kind='json'){
     const wait=retryAfter(response.headers?.get?.('retry-after'));
     if(!response.ok){let providerError='';try{providerError=JSON.parse(body)?.error||'';}catch(_){}const err=errorResult(/timeout/i.test(providerError)?'upstream_timeout':'http_'+response.status,response.status);if(wait)err.retryAfterMs=wait;return err;}
     if(!body.trim())return errorResult('empty_response',response.status);
-    if(/<html[\s>]/i.test(body) && /captcha|verify you are human|checking your browser|access denied|challenge-platform/i.test(body))return {...errorResult('challenge_page',response.status),retrievalStatus:'blocked'};
+    if(/<html[\s>]/i.test(body) && (/<(?:title|h1)[^>]*>[^<]{0,100}(?:access denied|just a moment|verify you are human|checking your browser|security verification|captcha)[^<]*<\//i.test(body)||/<(?:form|div)\b[^>]*(?:id|class)=["'](?:cf-challenge|challenge-form|captcha-container|px-captcha)\b/i.test(body)))return {...errorResult('challenge_page',response.status),retrievalStatus:'blocked'};
     if(kind==='text')return {ok:true,status:response.status,body};
     let data;try{data=JSON.parse(body);}catch(_){return errorResult('invalid_json',response.status);}
     if(!data || typeof data!=='object')return errorResult('invalid_json_shape',response.status);

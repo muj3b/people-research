@@ -2,7 +2,7 @@
 const { request } = require('./extra-adapters');
 const show = (status,extra={}) => ({status,evidenceKind:'market_data_not_sentiment',...extra});
 async function quote(raw, cfg={}) {
-  const m=String(raw).toUpperCase().match(/^(STOCK|ETF|CRYPTO):([A-Z0-9][A-Z0-9.^-]{0,11})$/);
+  const m=String(raw).toUpperCase().match(/^(STOCK|ETF|CRYPTO):([A-Z0-9^][A-Z0-9.^-]{0,11})$/);
   if(!m)return show('rejected',{error:'use STOCK:AAPL, ETF:SPY, or CRYPTO:BTC'});
   const [,type,symbol]=m;
   if(type==='CRYPTO') {
