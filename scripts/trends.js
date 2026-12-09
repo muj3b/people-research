@@ -111,4 +111,4 @@ async function trends({ queries = [], inputs = [], since, until, days = 7, sort 
     stopReason, results: compareRows(results, sort), unknownDates, unavailable,
     next: { creativeCenter: CREATIVE_CENTER, note: 'Use native filters where offered, public creator feeds, or date-bounded index searches for more leads. Open original posts. Creative Center lists are regional signals, not arbitrary keyword rankings. Counts are snapshots, not growth; verify captions or frames before quoting a hook.' } };
 }
-module.exports = { trends, day, target };
+module.exports = { trends, day, target, dateValue, compareRows, count, stopped };

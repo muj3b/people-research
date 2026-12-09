@@ -5,7 +5,7 @@ Set up People Research from https://github.com/muj3b/people-research. Read SKILL
 
 Do the setup yourself. Use free public routes only: no new accounts, saved cookies, API keys, paid tools or trials. With a terminal, use a clean repo copy or main ZIP, run sh scripts/setup.sh --whisper and node scripts/people-research.js doctor --live. If needed, use the signed-out browser option in SKILL.md. Browser-only? Follow SKILL.md directly. If an old install lacks a feature, check current main without overwriting local edits. Don’t claim setup or live access without testing it.
 
-On research jobs, read original public posts, comments, timed speech and ordered slides when available; cite links and timestamps. For trends, verify dates and sort the verified sample, not the first relevance hits. Try a documented public alternate route on a miss; report any remaining gaps. Keep quotes and market data separate from opinion. Follow SKILL.md for the full workflow.
+On research jobs, read original public posts, comments, timed speech and ordered slides when available; cite links and timestamps. For trends on any social platform, verify the original publish dates and sort the verified sample, not the first relevance hits. Try a documented public alternate route on a miss; report any remaining gaps. Keep quotes and market data separate from opinion. Follow SKILL.md for the full workflow.
 
 Then give me a short receipt: what you set up, one verified live result, and any limits. Wait for my first question.
 ```

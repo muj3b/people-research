@@ -17,7 +17,7 @@ Set up People Research from https://github.com/muj3b/people-research. Read SKILL
 
 Do the setup yourself. Use free public routes only: no new accounts, saved cookies, API keys, paid tools or trials. With a terminal, use a clean repo copy or main ZIP, run sh scripts/setup.sh --whisper and node scripts/people-research.js doctor --live. If needed, use the signed-out browser option in SKILL.md. Browser-only? Follow SKILL.md directly. If an old install lacks a feature, check current main without overwriting local edits. Don’t claim setup or live access without testing it.
 
-On research jobs, read original public posts, comments, timed speech and ordered slides when available; cite links and timestamps. For trends, verify dates and sort the verified sample, not the first relevance hits. Try a documented public alternate route on a miss; report any remaining gaps. Keep quotes and market data separate from opinion. Follow SKILL.md for the full workflow.
+On research jobs, read original public posts, comments, timed speech and ordered slides when available; cite links and timestamps. For trends on any social platform, verify the original publish dates and sort the verified sample, not the first relevance hits. Try a documented public alternate route on a miss; report any remaining gaps. Keep quotes and market data separate from opinion. Follow SKILL.md for the full workflow.
 
 Then give me a short receipt: what you set up, one verified live result, and any limits. Wait for my first question.
 ```
@@ -26,7 +26,7 @@ Then give me a short receipt: what you set up, one verified live result, and any
 
 | Tool | Free setup | Best at | Where People Research is different |
 | :--- | :--- | :--- | :--- |
-| **People Research** | **$0 · no account, key, or repo usage quota** | Cited research from posts, comments, transcripts, and slides | Date-checked TikTok samples, multiple public routes, and read-only market data alongside what people actually said |
+| **People Research** | **$0 · no account, key, or repo usage quota** | Cited research from posts, comments, transcripts, and slides | Date-checked social samples, multiple public routes, and read-only market data alongside what people actually said |
 | [Monid Free Social API](https://freeapi.so/) | $0 with a key; 50 calls/hour, 200/day for its social tier | One structured API for Reddit, TikTok, and YouTube | No Monid account or quota here. Compare dated TikTok posts by newest, likes, or views without buying a filter. |
 | [Last 30 Days](https://github.com/mvanhorn/last30days-skill) | Free core; some routes need optional keys or sign-in | Cross-source briefs on what’s happening now | Choose your own date window and inspect actual speech, slide order, or market context for the same question. |
 | [Agent Reach](https://github.com/Panniantong/Agent-Reach) | Free tooling; some connectors need credentials or extra setup | Giving agents tools to reach many platforms | A research workflow on top of discovery: sources, timelines, disagreements, and a cited brief. |
@@ -42,7 +42,7 @@ This compares workflows, not speed or completeness. No People Research meter, cr
 
 A TikTok, a Reddit thread, an X post, a YouTube review, or a stock quote: give your agent a link or a question. It follows the public sources and comes back with a brief you can actually read.
 
-**Built for the “mostly older posts” problem.** [Rahul’s Monid thread](https://x.com/rahul_singh07/status/2130370057268244920) spells it out: relevance isn’t recency. People Research checks original post dates, keeps undated hits aside, and ranks only the sample it could verify. [See the trend workflow and CLI.](TRENDS.md)
+**Built for the “mostly older posts” problem.** [Rahul’s Monid thread](https://x.com/rahul_singh07/status/2130370057268244920) spells it out: relevance isn’t recency. People Research checks original post dates, keeps undated hits aside, and ranks only the sample it could verify. [See the cross-platform trend workflow and CLI.](TRENDS.md)
 
 [Full skill](SKILL.md) · [Research Desk and markets](RESEARCH_DESK.md) · [Setup prompt](SETUP_PROMPT.md)
 

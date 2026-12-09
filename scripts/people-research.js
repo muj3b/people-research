@@ -18,6 +18,8 @@ const kit=require('./research-kit');
 const ops=require('./operations');
 const dashboard=require('./dashboard');
 const { trends, day } = require('./trends');
+const social = require('./social-trends');
+const lab = require('./market-lab');
 const run = promisify(execFile);
 const bin = path.resolve(__dirname, '../.people-research/venv/bin');
 const yt = path.join(bin, 'yt-dlp');
@@ -50,10 +52,10 @@ async function doctor(probe) {
     live: probe ? await discover('public libraries', ['youtube', 'tiktok', 'reddit', 'bluesky', 'hackernews', 'github', 'lemmy', 'stackexchange'], { limit: 3, pages: 1 }) : 'not_run',
     note: 'Install/self-tests do not prove live platform coverage. Browser/connector access is checked by your agent. Whisper first use downloads a model.' };
 }
-async function youtubeSearch(query, limit) {
+async function youtubeSearch(query, limit, timeout = 30000) {
   if (!existsSync(yt)) return missing('yt_dlp_not_installed');
   try {
-    const r = await run(yt, [...ytdlpFlags, '--flat-playlist', '--dump-single-json', `ytsearch${limit}:${query}`], { timeout: 30000, maxBuffer: 4e6 });
+    const r = await run(yt, [...ytdlpFlags, '--flat-playlist', '--dump-single-json', `ytsearch${limit}:${query}`], { timeout, maxBuffer: 4e6 });
     const x = JSON.parse(r.stdout);
     if (!Array.isArray(x.entries)) return { status: 'unavailable', error: 'unexpected_search_response' };
     const candidates = x.entries.filter(e => /^[\w-]{11}$/.test(e.id || '')).map(e => ({ source: 'youtube', id: e.id, url: `https://www.youtube.com/watch?v=${e.id}`, title: e.title || '', date: null, mediaKind: 'video', provenance: 'platform_search' }));
@@ -67,10 +69,11 @@ async function discover(query, sources, options) {
   const opts = { ...cfg, ...options, since };
   // Bound cross-host fan-out. For each source retain its own outcome and next route.
   for (let offset=0;offset<sources.length;offset+=5) await Promise.all(sources.slice(offset,offset+5).map(async source => {
+    if(opts.deadline && Date.now()>=opts.deadline){out[source]={coverage:"deferred",candidates:[]};return;}
     const next = { ...plan(source,query,days), after: since, ...(opts.until?{before:opts.until}:{}) };
     let r;
     try {
-      r = source === 'youtube' ? await youtubeSearch(query, opts.limit) : nativeSources[source] ? await nativeSources[source](query, opts)
+      r = source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs) : nativeSources[source] ? await nativeSources[source](query, opts)
           : publicSources[source] ? await collect(publicSources[source],query,opts)
           : source==='mastodon' && opts.tag ? await extra.mastodonTag(opts.tag,opts)
           : { status: 'browser_or_connector_required' };
@@ -81,7 +84,7 @@ async function discover(query, sources, options) {
     }
     const errorStatus = r.errors?.at(-1)?.status;
     const access = r.retrievalStatus==='rate_limited'||r.status===429||errorStatus===429?'rate_limited':r.retrievalStatus==='blocked'||[401,403].includes(r.status)||[401,403].includes(errorStatus)?'blocked':null;
-    const candidates = (r.candidates || []).filter(x=>!x.date || Date.parse(x.date)>=Date.parse(since) && (!opts.until || Date.parse(x.date)<Date.parse(opts.until)+86400000)).map(x=>({...x,dateStatus:x.date?'known':'date_unknown'}));
+    const candidates = (r.candidates || []).filter(x=>opts.keepAllDates || !x.date || Date.parse(x.date)>=Date.parse(since) && (!opts.until || Date.parse(x.date)<Date.parse(opts.until)+86400000)).map(x=>({...x,dateStatus:x.date?'known':'date_unknown'}));
     const coverage = candidates.length ? (r.partial ? 'partial' : 'retrieved') : access || (r.status==='browser_or_connector_required'?'browser_or_connector_required':r.error||r.errors?.length||r.status==='tool_unavailable'?'unavailable':'no_results');
     out[source] = { ...r, candidates, coverage, fallback: { ...next, indexQuery:next.indexQueries[0] } };
   }));
@@ -269,9 +272,9 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -297,6 +300,31 @@ async function main() {
     if(command==='roll-chart')return json(kit.rollChart(rows));
     const report=kit.summary(rows);return values.format==='csv'?process.stdout.write(kit.csv(report.evidence)):json(report);
   }
+  if(['quote-check','curve','calendar','session','costs'].includes(command)){
+    const input=values.file?await read(values.file):[];
+    if(!Array.isArray(input)||input.length>100||input.some(x=>!x||typeof x!=='object'||Array.isArray(x)))throw Error('use at most 100 JSON object records');
+    const symbols=values.symbol||[];
+    if(symbols.length>12)throw Error('limit to 12 instruments');
+    for(const k of ['maxAge','maxSkew','toleranceBps'])if(values[k]!==undefined&&!/^\d{1,7}$/.test(values[k]))throw Error('invalid '+k);
+    const settings={...cfg,timeoutMs:7500, ...(values.maxAge===undefined?{}:{maxAge:Number(values.maxAge)}),...(values.maxSkew===undefined?{}:{maxSkew:Number(values.maxSkew)}),...(values.toleranceBps===undefined?{}:{toleranceBps:Number(values.toleranceBps)}),seconds:number(values.seconds,45,120)};
+    if(command==='quote-check'){
+      if(!input.length&&symbols.length!==1)throw Error('use --symbol CRYPTO:BTC or --file quotes.jsonl');
+      if(input.length>30)throw Error('limit to 30 quote observations');
+      return json(input.length?lab.quoteCheck(input,settings):await lab.liveCheck(symbols[0],settings));
+    }
+    if(command==='curve'){
+      if(!input.length&&symbols.length<2)throw Error('provide at least two exact expiry symbols or --file quotes.jsonl');
+      return json(input.length?lab.curve(input,settings):await lab.liveCurve(symbols,settings));
+    }
+    if(command==='calendar')return json(await lab.calendar(input,symbols,{...settings,since:values.since,until:values.until,offline:values.offline}));
+    if(command==='session'){
+      let scheduleHtml;
+      if(values.schedule){const stat=await fs.stat(values.schedule);if(!stat.isFile()||stat.size>3000000)throw Error('NYSE schedule must be a regular HTML file of at most 3 MB');scheduleHtml=await fs.readFile(values.schedule,'utf8');}
+      return json(await lab.session((values.venue||'NYSE').toUpperCase(),{...settings,at:values.at,asOf:values.asOf,scheduleRows:input,scheduleHtml}));
+    }
+    if(input.length!==1)throw Error('costs requires one JSON object via --file');
+    return json(lab.costs(input[0]));
+  }
   if (command === 'markets' || command==='trading') {
     if (!values.symbol?.length || values.symbol.length>20) throw Error('provide one to twenty --symbol arguments');
     if(values.expiry&&(!/^\d{4}-\d\d-\d\d$/.test(values.expiry)||!Number.isFinite(Date.parse(values.expiry))))throw Error('use YYYY-MM-DD for --expiry');
@@ -307,10 +335,14 @@ async function main() {
   if (command === 'trends') {
     const queries=[...new Set((values.query||[]).map(q=>q.trim()))];
     if(queries.length>6||queries.some(q=>!q||q.length>250||/[\r\n]/.test(q))) throw Error('use up to six one-line --query values of 250 characters max');
-    if(values.sources && values.sources!=='tiktok') throw Error('trends is TikTok-only');
     const inputs = values.file || values.url?.length ? await readItems(values) : [];
     if (!queries.length && !inputs.length) throw Error('supply at least one --query, --url, or --file');
-    return json(await trends({queries,inputs,since:values.since,until:values.until,days:number(values.days,7,3650),sort:values.sort,limit:number(values.limit,12,25),seconds:number(values.seconds,45,120)}));
+    const options={queries,inputs,since:values.since,until:values.until,days:number(values.days,7,3650),sort:values.sort,limit:number(values.limit,12,25),seconds:number(values.seconds,45,120)};
+    if(values.sources==='tiktok')return json(await trends(options));
+    const detected=inputs.map(x=>social.target(typeof x==='string'?x:x?.url)?.source).filter(Boolean);
+    const sources=values.sources==='all'?social.SOCIAL:values.sources?[...new Set(values.sources.split(',').map(x=>x.trim()))]:[...new Set([...(queries.length?social.DEFAULT:[]),...detected])];
+    if(sources.some(s=>!social.SOCIAL.includes(s)))throw Error('unknown social source');
+    return json(await social.socialTrends({...options,sources,discover}));
   }
   if (command === 'discover' || command === 'browser-plan') {
     const queries=[...new Set((values.query||[]).map(x=>x.trim()))];

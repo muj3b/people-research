@@ -42,3 +42,21 @@ Evidence JSONL example:
 ```
 
 Analyst labels are not an automated truth detector. Categorize firsthand experience, expertise, sponsorship, reposts and speculation while keeping the original provenance. Use `commentSample: {"read":8,"sort":"Top","reportedTotal":50}` on comment records if positively observed. Use `--checkpoint scratch.json --maxItems 4 --seconds 90` for bounded market lookups, discovery query groups, or native/local transcript batches. A deadline caps launching new items; a current ASR operation may finish afterward. Scratch caches contain selected public results, expire by default, and must use identical inputs/options. `transcripts --localOnly --whisper` disables the external transcript provider and uses local ASR after keyless platform captions. Native search still uses public networking; local-only isn't offline mode.
+
+## Five read-only checks for live market research
+
+```sh
+node scripts/people-research.js quote-check --symbol CRYPTO:BTC --toleranceBps 25
+node scripts/people-research.js curve --symbol BTC-25DEC26 --symbol BTC-26MAR27
+node scripts/people-research.js calendar --since 2026-12-08 --until 2027-01-31 --file events.jsonl
+node scripts/people-research.js session --venue NYSE --at 2026-12-24T19:00:00Z
+node scripts/people-research.js costs --file cost.jsonl
+```
+
+- **Quote Checks:** Keyless BTC/USD and ETH/USD spot indications from Coinbase and Kraken. Report price divergence, stale timestamps, skew, and incompatible instrument/currency/basis separately. For other products supply original observations: `symbol`, `provider`, `exchange`, `currency`, `basis`, `value`, `asOf` and primary `source`. The live crypto comparison is indicative and cross-venue, not a consolidated executable price.
+- **Futures Curve:** Quote exact expiries or ingest a sourced file with the quote fields plus `expiry`. Only line up the same root, venue, currency, quote convention, and sufficiently aligned timestamps. The spread is far minus near in quote units, not P/L. A continuous contract or a CME listing with no actual quote timestamp cannot produce a live spread. No expired-leg substitution.
+- **Calendar:** Merge official Fed meeting and BEA release schedules, verified exact futures expiries supplied with `--symbol`, and issuer earnings or roll records supplied with `--file`. Each event record needs `kind` (`economic`, `earnings`, `expiry`, `roll`), `title`, `date` and `source`; `symbol`, `localTime`, `timezone` and `endDate` are optional. `--offline` uses only supplied records. It does not discover every issuer or silently invent a roll date.
+- **Sessions:** NYSE core trading is checked against the exchange calendar in Eastern time, including early closes and holidays. If the automated route cannot load, download the published calendar from the exchange and use `--schedule nyse.html`; supplied HTML is labeled. `--asOf FULL_ISO_TIMESTAMP` reports quote age separately, even when a session is closed. `--venue CME --file intervals.jsonl` takes exact `open` and `close` ISO timestamps plus the product calendar `source`; without them it does not assume a generic schedule. `--venue CRYPTO` reports the usual 24/7 schedule, not outages.
+- **Costs:** Provide one JSON object, for example `{"entry":100,"exit":101,"quantity":2,"multiplier":50,"feePerUnitPerSide":2,"spread":0.25,"slippageBps":5,"side":"long","currency":"USD"}`. Optional `fixedPerSide`, `commissionBps` and `carryCost` add explicit assumptions. Returns gross, itemized round-trip costs, and net; it never places trades.
+
+Add the returned cards to the dashboard's `market` array. Each tool has its own tab. CLI flags use `--maxAge` and `--maxSkew` in seconds where applicable.

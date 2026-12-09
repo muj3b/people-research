@@ -23,3 +23,18 @@ If the CLI route is unavailable, open the same original public post through a si
 ```
 
 The CLI identifies these as **supplied browser observations**, not independent revalidation. Only use that route label for data read on the matching original page. Use `null` for unknown counts/dates; don't guess to make a ranking. Use the same route and region across samples when comparing them.
+
+## Same date window across social platforms
+
+```sh
+node scripts/people-research.js trends --query 'Spotify Wrapped' --days 7 \
+  --sources youtube,tiktok,instagram,facebook,reddit,x,threads,bluesky,linkedin --sort newest
+node scripts/people-research.js trends --query 'indie game launch' --sources all --sort views --days 14
+node scripts/people-research.js trends --file verified-posts.jsonl --since 2026-12-01 --until 2026-12-08
+```
+
+Query mode defaults to the nine major socials above; `--sources all` also routes through supported public communities and smaller platforms. Link-only mode infers platforms from supported permalinks. The older explicit `--sources tiktok` mode remains compatible with the TikTok-specific output above. Other platforms and custom forums can follow the same host browser workflow even when the CLI has no native adapter.
+
+A feed, search result, or snippet supplies **leads**, not proof of publication date. The CLI looks for metadata tied to the exact original item. For a login wall, repost, redirect, or ambiguous date, it records the gap. Use the emitted native and date-bounded index hints, then read the original if available. A browser or an already authorized connector can record real observations with `route: "original_browser"` or `"original_connector"`, an exact `url`, date, ISO `observedAt` and any displayed `likes`/`views`; these are labeled supplied observations rather than independently rechecked. Don’t count private or restricted results as public mode coverage.
+
+`newest` can compare timestamps across platforms. `likes` and `views` rank **within each platform**, place missing engagement last and never substitute reactions/comments for likes or compare lifetime counts to recent growth. Cite a relevant sample, not every public post. Use timed speech or ordered slides separately for hook analysis.

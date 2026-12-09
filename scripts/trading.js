@@ -120,7 +120,7 @@ async function filings(raw,cfg){
  const rows=x.form.flatMap((form,i)=>{const accession=x.accessionNumber[i],doc=x.primaryDocument[i];return /^10-[KQ]$|^8-K$|^20-F$/.test(form)&&/^\d{10}-\d\d-\d{6}$/.test(accession)&&/^[A-Za-z0-9._-]+$/.test(doc)?[{form,date:x.filingDate[i],url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${accession.replace(/-/g,'')}/${doc}`}]:[];}).slice(0,cfg.limit||15);
  return row('Filings',rows.length?'retrieved':'no_results',{symbol:s,source:url,rows});
 }
-const TABS=['Overview','Stocks','Indexes','ETFs','Futures','History','Options','Crypto','Perpetuals','FX','Rates','ETF Holdings','Filings','Evidence','Coverage'];
+const TABS=['Overview','Stocks','Indexes','ETFs','Futures','History','Options','Crypto','Perpetuals','FX','Rates','ETF Holdings','Filings','Quote Checks','Futures Curve','Calendar','Sessions','Costs','Evidence','Coverage'];
 async function trade(input,cfg={}){
  const [type,...rest]=String(input).split(':');const value=rest.join(':').toUpperCase();
  if(!value||value.length>35)return row('Overview','rejected',{error:'typed_symbol_required'});
