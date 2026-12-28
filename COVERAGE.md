@@ -12,6 +12,8 @@ People Research is a public social-research workflow, not a private firehose. No
 
 ## Runtime differences
 
+- **Claude Duet:** [Browser-first workflow](DUET.md). Terminal-only checks do not measure cloud browser access. YouTube CLI discovery can also read initial public search results without yt-dlp; this does not install caption or media support.
+
 - **Browser and terminal:** Use the strongest available public route for each feature. `setup.sh --whisper --browser` can prepare local inference and a fresh-profile browser if the host allows both. The browser runner doesn't use saved sessions. It returns candidate text/links, not complete posts or captions by assumption.
 - **Terminal, no browser:** Native discovery/feeds, verified-link transcript batches, local ASR, market data, and the wired comment/slide collectors can still work. Native UI-only search, gated replies, or visual slide inspection remain unavailable without some other suitable host tool. Don't imply a JSON plan has already been executed.
 - **Browser, no terminal:** Browse native pages, read captions and public visible text or use a currently free paste-link transcript form for eligible public videos. No local Whisper unless a separate host tool provides it.

@@ -55,8 +55,8 @@ async function doctor(probe) {
     live: probe ? await discover('public libraries', ['youtube', 'tiktok', 'reddit', 'bluesky', 'hackernews', 'github', 'lemmy', 'stackexchange'], { limit: 3, pages: 1 }) : 'not_run',
     note: 'Install/self-tests do not prove live platform coverage. Browser/connector access is checked by your agent. Whisper first use downloads a model.' };
 }
-async function youtubeSearch(query, limit, timeout = 30000) {
-  if (!existsSync(yt)) return missing('yt_dlp_not_installed');
+async function youtubeSearch(query, limit, timeout = 30000, opts) {
+  if (!existsSync(yt)) return require('./youtube-public').youtubePublic(query, opts);
   try {
     const r = await run(yt, [...ytdlpFlags, '--flat-playlist', '--dump-single-json', `ytsearch${limit}:${query}`], { timeout, maxBuffer: 4e6 });
     const x = JSON.parse(r.stdout);
@@ -76,7 +76,7 @@ async function discover(query, sources, options) {
     const next = { ...plan(source,query,days), after: since, ...(opts.until?{before:opts.until}:{}) };
     let r;
     try {
-      r = source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs) : nativeSources[source] ? await nativeSources[source](query, opts)
+      r = source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs, opts) : nativeSources[source] ? await nativeSources[source](query, opts)
           : publicSources[source] ? await collect(publicSources[source],query,opts)
           : source==='mastodon' && opts.tag ? await extra.mastodonTag(opts.tag,opts)
           : { status: 'browser_or_connector_required' };
@@ -275,7 +275,7 @@ async function comments(inputs, cap) {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
     'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
@@ -373,7 +373,7 @@ async function main() {
     if(sources.some(s=>!social.SOCIAL.includes(s)))throw Error('unknown social source');
     return json(await social.socialTrends({...options,sources,discover}));
   }
-  if (command === 'discover' || command === 'browser-plan') {
+  if (command === 'discover' || command === 'browser-plan' || command === 'duet') {
     const queries=[...new Set((values.query||[]).map(x=>x.trim()))];
     if(!queries.length||queries.length>8||queries.some(q=>!q||q.length>250||/[\r\n]/.test(q))) throw Error('supply one to eight one-line --query options of up to 250 characters');
     const sources = values.sources==='all' ? Object.keys(catalog) : values.sources ? [...new Set(values.sources.split(',').map(x => x.trim()))] : core;
@@ -382,6 +382,10 @@ async function main() {
     if(values.subreddit&&!/^[A-Za-z0-9_]{1,21}$/.test(values.subreddit)) throw Error('use --subreddit without the r/ prefix');
     for (const d of [values.since, values.until].filter(Boolean)) if (day(d) === null) throw Error('use YYYY-MM-DD for dates');
     if(values.since && values.until && values.since>values.until) throw Error('--since must be on or before --until');
+    if (command === 'duet') {
+      const queues = queries.map(q=>require('./duet').duetQueue(q,sources,days,values.since,values.until));
+      return json(queues.length === 1 ? queues[0] : queues);
+    }
     if (command === 'browser-plan') return json(queries.length===1?sources.map(source=>plan(source,queries[0],days)):queries.map(query=>({query,rows:sources.map(source=>plan(source,query,days))})));
     const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,tag:values.tag,subreddit:values.subreddit};
     if(values.checkpoint||values.seconds||values.maxItems)return json(await ops.resumable(queries,async (query,left)=>{const results=await discover(query,sources,{...opts,timeoutMs:Math.min(12000,left)});return {status:Object.values(results).some(x=>x.candidates.length)?'retrieved':'no_results',query,results};},{command,settings:{opts,sources},file:values.checkpoint,seconds:number(values.seconds,90,300),maxItems:number(values.maxItems,8,8)}));
