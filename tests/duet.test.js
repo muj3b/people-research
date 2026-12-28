@@ -9,9 +9,9 @@ test('Duet: whole catalog offline, no implied access',()=>{
   const q = run('--query','cats & dogs','--sources','all','--since','2026-01-01');
   assert.deepEqual(q.rows.map(x=>x.source),Object.keys(catalog));
   assert.equal(q.since,'2026-01-01');
-  assert(q.rows.every(x=>x.status==='untested' && x.search.length && x.verify));
+  assert(q.rows.every(x=>x.status==='untested' && x.operatorFallback.length && x.verify));
   assert(q.rows[0].open.endsWith('cats%20%26%20dogs'));
-  assert(q.rows.find(x=>x.source==='tiktok').search.some(s=>s.includes('inurl:photo')));
+  assert(q.rows.find(x=>x.source==='tiktok').operatorFallback.some(s=>s.includes('inurl:photo')));
 });
 test('Duet: preserve narrow requests and reject unknown sources',()=>{
   const qs=run('--query','a','--query','b','--sources','reddit,reddit');
@@ -34,4 +34,20 @@ test('YouTube public discovery: stop on 429, challenge, or unknown markup',async
     const r=await youtubePublic('test',{minDelayMs:0,fetchImpl:async()=>{calls++;return new Response(body,{status});}});
     assert.equal(calls,1);assert.equal(r.error,error);assert.deepEqual(r.candidates,[]);
   }
+});
+test('Duet domain filters are separate from unsupported inline operators',()=>{
+  const {rows}=run('--query','public libraries','--sources','linkedin,reddit,threads,web');
+  assert.deepEqual(rows.map(x=>x.webSearch.domains),[['linkedin.com'],['reddit.com'],['threads.com','threads.net'],[]]);
+  assert(rows.every(x=>x.webSearch.query==='public libraries'));
+});
+test('Duet uses the historical end date as its lookback anchor',()=>{
+  const q=run('--query','libraries','--until','2026-01-15');
+  assert.equal(q.since,'2025-12-16');
+  assert.equal(run('--query','libraries','--since','2026-01-01','--until','2026-01-15').since,'2026-01-01');
+});
+test('Duet distinguishes landing pages, filtered search and missing search',()=>{
+  const {rows}=run('--query','libraries','--sources','all');
+  assert.deepEqual(rows.filter(r=>r.openKind==='browse_only').map(r=>r.source),['instagram','snapchat','digg','dripstack','techmeme']);
+  assert.equal(rows.find(r=>r.source==='youtube').openKind,'query');
+  assert.equal(rows.find(r=>r.source==='telegram').openKind,'no_native_search');
 });

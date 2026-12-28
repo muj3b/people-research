@@ -25,13 +25,18 @@ const check = {
   soundcloud:'Check actual audio or transcript, not track notes; distinguish timed comments.'
 };
 function duetQueue(query, sources, days, since, until) {
+  const clock = until ? new Date(until+'T00:00:00Z') : new Date();
   const rows = sources.map(source=>{
-    const p = plan(source, query, days);
+    const p = plan(source, query, days, clock);
     const searches = (paths[source] || []).map(scope=>`site:${scope} ${query}`);
-    return {source, status:'untested', open:p.nativeUrl, search:[...new Set([...searches,...p.indexQueries])],
+    const openKind = !p.nativeUrl ? 'no_native_search' :
+      p.nativeUrl === catalog[source].native(query+' test') ? 'browse_only' : 'query';
+    const domains = [...catalog[source].domains];
+    return {source, status:'untested', open:p.nativeUrl, openKind,
+      webSearch:{query, domains}, operatorFallback:[...new Set([...searches,...p.indexQueries])],
       verify:check[source] || p.evidence, limit:catalog[source].limit};
   });
-  return {query, since:since || plan(sources[0],query,days).after, until:until || null,
-    mode:'signed_out_cloud_browser', instructions:'Execute these rows in the host browser. No network calls made yet. Open originals. Separate discovery, text, replies, timed speech and complete slides. Stop at gates or throttling. See DUET.md.', rows};
+  return {query, since:since || plan(sources[0],query,days,clock).after, until:until || null,
+    mode:'signed_out_cloud_browser', instructions:'Execute these rows in the host browser. No network calls made yet. Use webSearch.query with the host domain filter when available. Browse-only URLs are not searches. Open originals. Separate discovery, text, replies, timed speech and complete slides. Stop at gates or throttling. See DUET.md.', rows};
 }
 module.exports = {duetQueue};
