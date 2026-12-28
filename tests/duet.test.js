@@ -51,3 +51,20 @@ test('Duet distinguishes landing pages, filtered search and missing search',()=>
   assert.equal(rows.find(r=>r.source==='youtube').openKind,'query');
   assert.equal(rows.find(r=>r.source==='telegram').openKind,'no_native_search');
 });
+test('Historical windows reach browser plans, discovery and the GitHub API',async()=>{
+  const opts={until:'2026-01-15',days:7,limit:2,pages:1};
+  const [p]=JSON.parse(execFileSync(process.execPath,[require.resolve('../scripts/people-research'),'browser-plan','--query','test','--sources','github','--until',opts.until,'--days','7']));
+  assert.equal(p.after,'2026-01-08');assert.equal(p.before,opts.until);
+  let sent;
+  const r=await require('../scripts/people-research').discover('test',['github'],{...opts,fetchImpl:async url=>{
+    sent=new URL(url).searchParams.get('q');
+    return Response.json({total_count:1,items:[{html_url:'https://github.com/a/b/issues/1',id:1,created_at:'2026-01-15T23:59:59Z'}]});
+  }});
+  assert.equal(sent,'test created:2026-01-08..2026-01-15');assert.equal(r.github.candidates.length,1);
+});
+test('Both trend engines count seven inclusive days back from the supplied end',async()=>{
+  for(const fn of [require('../scripts/trends').trends,require('../scripts/social-trends').socialTrends]){
+    const r=await fn({until:'2026-01-15',days:7});
+    assert.equal(r.window.since,'2026-01-09');assert.equal(r.window.until,'2026-01-15');
+  }
+});

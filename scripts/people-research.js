@@ -68,7 +68,7 @@ async function youtubeSearch(query, limit, timeout = 30000, opts) {
 async function discover(query, sources, options) {
   const out = {};
   const days = options.days || 30;
-  const since = options.since || new Date(Date.now() - days*86400000).toISOString().slice(0,10);
+  const since = options.since || new Date((options.until ? Date.parse(options.until) : Date.now()) - days*86400000).toISOString().slice(0,10);
   const opts = { ...cfg, ...options, since };
   // Bound cross-host fan-out. For each source retain its own outcome and next route.
   for (let offset=0;offset<sources.length;offset+=5) await Promise.all(sources.slice(offset,offset+5).map(async source => {
@@ -386,7 +386,12 @@ async function main() {
       const queues = queries.map(q=>require('./duet').duetQueue(q,sources,days,values.since,values.until));
       return json(queues.length === 1 ? queues[0] : queues);
     }
-    if (command === 'browser-plan') return json(queries.length===1?sources.map(source=>plan(source,queries[0],days)):queries.map(query=>({query,rows:sources.map(source=>plan(source,query,days))})));
+    if (command === 'browser-plan') {
+      const clock = values.until ? new Date(values.until) : new Date();
+      const rows = query => sources.map(source=>({...plan(source,query,days,clock),
+        ...(values.since ? {after:values.since} : {}), ...(values.until ? {before:values.until} : {})}));
+      return json(queries.length===1 ? rows(queries[0]) : queries.map(query=>({query,rows:rows(query)})));
+    }
     const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,tag:values.tag,subreddit:values.subreddit};
     if(values.checkpoint||values.seconds||values.maxItems)return json(await ops.resumable(queries,async (query,left)=>{const results=await discover(query,sources,{...opts,timeoutMs:Math.min(12000,left)});return {status:Object.values(results).some(x=>x.candidates.length)?'retrieved':'no_results',query,results};},{command,settings:{opts,sources},file:values.checkpoint,seconds:number(values.seconds,90,300),maxItems:number(values.maxItems,8,8)}));
     if(queries.length===1)return json(await discover(queries[0],sources,opts));

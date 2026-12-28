@@ -6,7 +6,7 @@ function result(r, rows, cursor=null, note) {
   return { status:r.status, retrievalStatus:rows.length?'retrieved':'empty', candidates:rows, cursor, partial:!!cursor, note };
 }
 async function github(query,cfg) {
-  const p = new URLSearchParams({q:`${query} updated:>=${cfg.since}`,sort:'updated',order:'desc',per_page:String(cfg.limit),page:String(cfg.page||1)});
+  const p = new URLSearchParams({q:`${query} created:${cfg.until ? cfg.since+".."+cfg.until : ">="+cfg.since}`,sort:'updated',order:'desc',per_page:String(cfg.limit),page:String(cfg.page||1)});
   const r = await extra.request('https://api.github.com/search/issues?'+p,cfg);
   if (!r.ok) return r;
   if(!Array.isArray(r.data.items)) return { status:r.status,error:'unexpected_github_shape',candidates:[] };

@@ -72,7 +72,8 @@ async function inspect(t,cfg){
 }
 async function socialTrends({queries=[],sources=DEFAULT,inputs=[],since,until,days=7,sort='newest',limit=12,seconds=45,clock=new Date(),discover,cfg={}},{read=inspect}={}) {
   const asOf=new Date(clock).toISOString(), now=Date.parse(asOf), deadline=Date.now()+seconds*1000;
-  since ??= new Date(Date.parse(asOf.slice(0,10))-(days-1)*86400000).toISOString().slice(0,10);
+  if (until != null && day(until) === null) throw Error('use a valid UTC date window: YYYY-MM-DD, since <= until');
+  since ??= new Date(Date.parse(until ?? asOf.slice(0,10))-(days-1)*86400000).toISOString().slice(0,10);
   until ??= asOf.slice(0,10);
   const lo=day(since), last=day(until);
   if(lo===null||last===null||lo>last)throw Error('use a valid UTC date window: YYYY-MM-DD, since <= until');
