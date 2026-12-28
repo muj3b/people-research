@@ -2,7 +2,7 @@
 const { target, DEFAULT, SOCIAL }=require('./social-trends');
 const { plan,catalog }=require('./sources');
 const { cleanUrl, hash }=require('./research-kit');
-const { dateValue }=require('./trends');
+const { dateValue,day }=require('./trends');
 const MEDIA=new Set(['post','transcript','carousel','audio','visual']);
 const PRIMARY=new Set(['original_page','original_browser','original_connector','native_feed']);
 const QUALIFIED=new Set(['verified_transcript','verified_slides','verified_original_media']);
@@ -16,11 +16,13 @@ function identity(raw){
  if(u.pathname==='/'&&!u.search||/^\/(?:search|explore|trending|discover|login)(?:\/|$)/i.test(u.pathname))return null;
  u.hash='';return {key:u.href,platform:u.hostname.replace(/^www\./,''),url:u.href};
 }
-function deepPlan(query,{platforms=DEFAULT,targetPosts=50,entity,days=30}={}){
+function deepPlan(query,{platforms=DEFAULT,targetPosts=50,entity,days=30,since,until}={}){
+ if ((since!=null && day(since)===null) || (until!=null && day(until)===null) || (since && until && since>until)) throw Error('use a valid UTC date window: YYYY-MM-DD, since <= until');
+ const clock=until?new Date(until):new Date();
  const terms=[query,`${query} firsthand experience`,`${query} complaints`,`${query} didn't work`,`${query} alternatives`,`${query} changed my mind`];
  const queries=[...new Set(entity?[...terms.slice(0,2),...terms.slice(2).map(q=>`${q} ${entity}`),`${entity} reviews`,`${entity} complaints`]:terms)];
  return {mode:'deep_public_research',targetPosts,days,entity:entity||null,queries,
-  routes:platforms.map(source=>({source,...plan(source,queries[0],days),acceptance:entity?'Check an official handle/domain, original link, or other specific identity context. Ambiguous keyword matches stay in the leads queue.':'Open and read the exact public post before counting it.'})),
+  routes:platforms.map(source=>({source,...plan(source,queries[0],days,clock),...(since?{after:since}:{}),...(until?{before:until}:{}),acceptance:entity?'Check an official handle/domain, original link, or other specific identity context. Ambiguous keyword matches stay in the leads queue.':'Open and read the exact public post before counting it.'})),
   output:'Follow the requested format, scope, language and length. Keep the collection ledger separate unless requested.'};
 }
 function deepSample(rows,{targetPosts=50,platforms=DEFAULT,entity,clock=Date.now()}={}){

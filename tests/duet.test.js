@@ -68,3 +68,23 @@ test('Both trend engines count seven inclusive days back from the supplied end',
     assert.equal(r.window.since,'2026-01-09');assert.equal(r.window.until,'2026-01-15');
   }
 });
+test('Native end dates: HN inclusive final second, Bluesky exclusive next midnight',async()=>{
+  const native=require('../scripts/people-research-native');
+  for(const until of ['2026-01-15','2026-01-15T12:00:00Z']){
+    const sent=[];
+    const opts={since:'2026-01-08',until,attempts:1,minDelayMs:0,fetchImpl:async url=>{
+      sent.push(new URL(url));return Response.json({hits:[],posts:[],nbPages:0});
+    }};
+    await native.hnSearch('test',opts);await native.blueskySearch('test',opts);
+    assert.equal(sent.length,2);
+    const dateOnly=until.length===10;
+    assert(sent[0].searchParams.get('numericFilters').endsWith('created_at_i<='+(Date.parse(until)/1000+(dateOnly?86399:0))));
+    assert.equal(sent[1].searchParams.get('until'),dateOnly?'2026-01-16T00:00:00.000Z':until);
+  }
+});
+test('Deep plans preserve both bounds on every route and reject impossible dates',()=>{
+  const deep=(...args)=>JSON.parse(execFileSync(process.execPath,[require.resolve('../scripts/people-research'),'deep-plan','--query','test',...args],{stdio:['ignore','pipe','pipe']}));
+  assert(deep('--until','2026-01-15','--days','7').routes.every(r=>r.after==='2026-01-08'&&r.before==='2026-01-15'));
+  assert(deep('--since','2026-01-01','--until','2026-01-15').routes.every(r=>r.after==='2026-01-01'));
+  assert.throws(()=>deep('--until','2026-02-30'));
+});

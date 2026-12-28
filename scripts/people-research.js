@@ -324,7 +324,7 @@ async function main() {
     const settings={platforms,targetPosts:number(values.targetPosts,50,1000),entity,days:number(values.days,30,3650)};
     if(command==='deep-plan'){
       const q=values.query?.[0]?.trim();if(!q||q.length>250||/[\r\n]/.test(q)||values.query.length!==1)throw Error('use a single one-line --query');
-      return json(depth.deepPlan(q,settings));
+      return json(depth.deepPlan(q,{...settings,since:values.since,until:values.until}));
     }
     const rows=await read(values.file);if(!Array.isArray(rows)||rows.length>3000)throw Error('limit to 3,000 observations');
     return json(depth.deepSample(rows,settings));
