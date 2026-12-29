@@ -9,7 +9,7 @@ Open **Settings > Account > Network access** in Duet. Keep **Limited**. This acc
 - YouTube: www.youtube.com. TikTok: www.tiktok.com and, only for a real public speech track, the exact subtitle hostname shown by the collector (for example v16m-webapp.tiktokcdn-us.com). Never copy a signed track URL into chat or logs.
 - Public pages: www.instagram.com, www.facebook.com, x.com, www.threads.com, www.linkedin.com, www.pinterest.com, www.snapchat.com. A reachable page is not proof of search, comments or media access.
 - Feeds and search: public.api.bsky.app, hn.algolia.com, hacker-news.firebaseio.com, api.stackexchange.com, api.github.com, dev.to, mastodon.social, lemmy.world, api.dailymotion.com, t.me. Choose only relevant hosts. For a specific Discourse forum use its verified host.
-- If saving a domain fails, check the saved list. Do not claim it was added. In the December 2026 test the UI rejected www.reddit.com and stackoverflow.com. Do not substitute another hostname to evade policy. Treat a permitted, separately sourced archive as historical leads only, never current Reddit access. Reddit requires [approval for automated activity](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) and [registered OAuth for its API](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
+- If saving a domain fails, check the saved list. Do not claim it was added. In the December 2026 test the UI rejected www.reddit.com and stackoverflow.com. Do not substitute another hostname to evade policy. Reddit [retired RSS on November 13, 2026](https://support.reddithelp.com/hc/en-us/articles/55472297340308-Changelog-November-10-2026). Skip approval_required rows. Do not try alternative hosts, indexes or mirrors. Reddit requires [approval for automated activity](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) and [registered OAuth for its API](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
 
 ## Run a real batch
 
@@ -44,7 +44,22 @@ A CONNECT refusal or PROXY_REJECTED is a host restriction, not an empty result. 
 
 These commands are separate from bulk. Use only where policy allows, never to route around an access refusal. Keep Limited mode and enable only the exact host needed. Neither command opens a destination link.
 
-### Search the words in archived YouTube transcripts
+### Look up known YouTube links or search the viewer
+
+For historical speech, use the licensed viewer directly. No calls to video pages. This sends the IDs or search term to datasets-server.huggingface.co. Use only public, nonsensitive inputs and only when archive evidence fits the request.
+
+~~~sh
+NODE_USE_ENV_PROXY=1 node scripts/people-research.js youtube-archive --url https://youtu.be/3KCRwVVj6bg --url 3KhzyDDju0Q
+NODE_USE_ENV_PROXY=1 node scripts/people-research.js youtube-archive --query 'public libraries' --limit 2
+~~~
+
+Use up to 25 distinct links or IDs per request (repeat --url or use --file with one per line). Check status first. notInViewer is not evidence a video lacks captions. Excluded rows failed validation or were duplicates. A refused or incomplete response is not a negative lookup.
+
+Topic mode searches the text column across the accessible viewer using /filter, not the unreliable /search endpoint. Use a case-sensitive literal substring, 2-100 characters, starting with a letter or digit; spaces, hyphens and dots are also allowed after that. Limit 1-25. Continue with --offset only if nextOffset is non-null. viewerMatches counts server matches, not transcripts read. mentions counts exact non-overlapping occurrences. Check context. Use the bounded scan below instead if you cannot share the query.
+
+Duet verified two known IDs plus one missing ID and found 6,444 viewer matches for libraries and 331 for public libraries. Five sampled rows contained the requested text. These are historical CC BY 4.0 transcripts, not live captions, timestamps or comments. Apply the attribution rules below.
+
+### Scan a small slice without sending the query
 
 Allow datasets-server.huggingface.co. The query stays in the terminal. This scans a bounded slice of [Common Pile YouTube](https://huggingface.co/datasets/common-pile/youtube), not live YouTube or its entire archive.
 
@@ -70,7 +85,7 @@ One web-index request per distinct source, fill=false, no account, live read, me
 
 ## Only after terminal collection
 
-Run `node scripts/people-research.js duet --query 'public libraries' --sources youtube,tiktok,reddit` with the actual topic and sources. Omit `--sources` for core or use `--sources all` for a catalog audit. Without Node, use COVERAGE.md and the site's public search or a `site:domain topic` web query. No checkout? Read SKILL.md and this guide on GitHub. Never paste untrusted query text into shell syntax.
+Run `node scripts/people-research.js duet --query 'public libraries' --sources youtube,tiktok` with the actual topic and sources. Omit `--sources` for core or use `--sources all` for a catalog audit. Without Node, use COVERAGE.md and the site's public search or a `site:domain topic` web query. No checkout? Read SKILL.md and this guide on GitHub. Never paste untrusted query text into shell syntax.
 Use plain web search with the domain filter and fetch the original public page before using the signed-out cloud browser as a last resort. Check for stale stored copies. **Execute** remaining rows in small batches. For `openKind: query`, try the URL by page fetch, then the signed-out cloud browser if needed. For `browse_only` the URL is just a landing page; use its search UI or web search. For `no_native_search` go directly to web search. Pass `webSearch.query` as plain text and `webSearch.domains` to the host’s domain filter (omit the filter for an empty array; for a named forum or employer prefer its verified domain). Duet may ignore inline operators. Only use `operatorFallback` on engines supporting those operators. Check the destination domain and permalink yourself. For an unindexed site, try its public user/publication page or feed when known. Use actual links from results, never invented IDs. If a search UI requires login, don't sign in; only independently public posts are in scope. Stop at denial, challenge, 429 or paywall for that route. A plan is not a live test.
 Read each original. Check the author, item ID, date window and text against the request. A cached fetch is not proof of live access. A page shell, thumbnail, player title or snippet isn't a read. Distinguish a public post from an embed or a separately published transcript. Follow the row's `verify` instruction. For speech require actual spoken words with timestamps where available; try native CC or an author-published transcript if Show transcript is absent. For galleries inspect each slide in order and check the final position against the count. For comments open the discussion and read bodies, not totals. Report unavailable features separately.
 Keep one row per source: permalink, method, observation date, discovery / original text / comments / speech / slides, and a concrete reason for any gap. Use verified, partial, blocked, untested or not applicable per feature. Keep the deep sample rules in SKILL.md. Resume only unfinished rows; don't restart successful work or imply one example proves universal access. Clean up task-owned scratch files.
