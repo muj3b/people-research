@@ -89,7 +89,7 @@ test('Deep plans preserve both bounds on every route and reject impossible dates
   assert.throws(()=>deep('--until','2026-02-30'));
 });
 
-const {bulk,tiktokCaption}=require('../scripts/people-research');
+const {archiveScan,indexSearch,bulk,tiktokCaption}=require('../scripts/people-research');
 const {publicSources}=require('../scripts/public-sources');
 test('TikTok ISO language and blocked track host without URLs',async()=>{
   const ok=await tiktokCaption({},'en',async()=>({transcript:'speech',language:'eng-US',segments:[]}));
@@ -235,4 +235,40 @@ test('Do not guess missing reply bodies or count them as visible text',async()=>
   const item={visibility:'public',in_reply_to_id:'123',url:url+'1',content:''};
   const [r]=await comments([url],5,{minDelayMs:0,fetchImpl:async link=>Response.json(link.endsWith('/context')?{descendants:[item,{...item,visibility:'unlisted'},{...item,url:url+'2',content:'shown'}]}:{visibility:'public',url,content:'parent',replies_count:4})});
   assert.equal(r.skippedEmpty,1);assert.equal(r.skippedVisibility,1);assert.equal(r.unaccounted,1);assert.equal(r.commentCount,1);assert(r.partial);
+});
+
+const fakeCloud=fetchImpl=>({minDelayMs:0,fetchImpl});
+const archiveEntry=row_idx=>({row_idx,truncated_cells:[],row:{id:'abcdefghij0',title:'libraries',text:'Libraries and LIBRARIES',metadata:{license:'Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/',url:'https://www.youtube.com/watch?v=abcdefghij0'}}});
+test('archive filters incomplete or unlicensed rows and resumes after a hit',async()=>{
+  const rows=[9,10,11,12,13].map(archiveEntry);rows[0].truncated_cells=['text'];rows[1].row.metadata.license='unknown';rows[2].row.metadata.url='https://invalid.example';
+  const r=await archiveScan('libraries',{offset:9,limit:1,...fakeCloud(async url=>{
+    assert.equal(new URL(url).searchParams.get('offset'),'9');assert.ok(!url.includes('libraries'));
+    return Response.json({rows,num_rows_total:14});
+  })});
+  assert.equal(r.skipped,3);assert.equal(r.nextOffset,13);assert.equal(r.matches[0].mentions,2);assert.equal(r.matches[0].timed,false);assert.equal(r.verifiedOriginals,0);assert.ok(r.partial);
+});
+test('archive ignores title hits and stops on HTTP failure',async()=>{
+  const a=archiveEntry(0);a.row.text='unrelated';let n=0;
+  const r=await archiveScan('libraries',{pages:4,...fakeCloud(async()=>++n===1?Response.json({rows:[a],num_rows_total:100}):new Response('',{status:503}))});
+  assert.equal(n,2);assert.equal(r.http,503);assert.equal(r.nextOffset,1);assert.equal(r.matches.length,0);
+});
+test('index strips tracking, rejects lookalikes and never requests fills',async()=>{
+  const url='https://x.com/demo/status/12',urls=[url+'?track=1',url,'https://x.com.fake.example/demo/status/12','https://x.com/demo'];
+  const r=await indexSearch('libraries',['x','x'],fakeCloud(async link=>{
+    const u=new URL(link);assert.equal(u.origin,'https://socialtap.dev');assert.equal(u.searchParams.get('fill'),'false');
+    return Response.json({data:urls.map(url=>({platform:'x',url,post:{text:'not an original'}}))});
+  }));
+  assert.deepEqual(r.reports[0].leads,[{url,kind:'post',verifiedOriginal:false}]);assert.equal(r.verifiedOriginals,0);assert.equal(r.reports.length,1);
+});
+test('index distinguishes profiles and channels from posts',async()=>{
+  const links={facebook:'https://www.facebook.com/demo/posts/12',tiktok:'https://www.tiktok.com/@example',telegram:'https://t.me/example'};
+  const r=await indexSearch('libraries',Object.keys(links),fakeCloud(async link=>{const platform=new URL(link).pathname.split('/')[2];return Response.json({data:[{platform,matched_url:links[platform]}]})}));
+  assert.deepEqual(r.reports.map(x=>x.leads[0].kind),['post','profile','channel']);
+});
+test('index stops after refusal or malformed result and rejects unsupported inputs',async()=>{
+  for(const status of [401,403,429,200]){
+    let n=0;const r=await indexSearch('libraries',['x','telegram'],fakeCloud(async()=>{n++;return Response.json({unexpected:true},{status})}));
+    assert.equal(n,1);assert.equal(r.reports[1].status,'deferred');assert.equal(r.reports[0].http,status);
+  }
+  await assert.rejects(indexSearch('topic',['linkedin']));await assert.rejects(indexSearch('a@example.org',['x']));
 });
