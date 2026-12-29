@@ -48,6 +48,8 @@ Use [the terminal setup](DUET.md) before trying the browser. Under **Settings > 
 NODE_USE_ENV_PROXY=1 node scripts/people-research.js bulk --file videos.txt --query 'public libraries' --sources youtube,tiktok,dailymotion --pages 1 --limit 5 --maxItems 10
 ```
 
+For direct post text or replies, pass a file of public permalinks to `posts --file post-urls.txt` or `comments --file post-urls.txt --limit 5`. For public Telegram previews use `discover --sources telegram --channel telegram --query update --days 365`. See [the Duet guide](DUET.md) for supported hosts and scope.
+
 This returns separate search leads, timed transcripts where available, duplicates, missing readers and remaining URLs. In our Duet test two known TikTok videos returned full speech tracks; YouTube search returned leads but the sampled video pages hit a check. Duet refused the Reddit host. [See live coverage and limits](COVERAGE.md). A successful unit test isn't proof a site is available.
 
 ## Try it on something real
