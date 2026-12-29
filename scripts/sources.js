@@ -7,7 +7,7 @@ const catalog = {
   tiktok:S('core','tiktok.com',s=>`https://www.tiktok.com/search?q=${q(s)}`,'video captions/audio, comments, photo carousels','anonymous search and replies vary'),
   instagram:S('core','instagram.com',()=> 'https://www.instagram.com/explore/','public Reels, captions, comments, ordered carousels','anonymous search/comments may require login'),
   facebook:S('core','facebook.com fb.watch',s=>`https://www.facebook.com/search/top/?q=${q(s)}`,'public pages, posts, Reels, album order, comments','anonymous availability varies; no private groups'),
-  reddit:S('core','reddit.com',s=>`https://www.reddit.com/search/?q=${q(s)}`,'public threads and comments','RSS or public thread UI; scoped archive for leads only'),
+  reddit:S('core','reddit.com',null,'approval required','RSS retired; no anonymous Reddit collector'),
   x:S('core','x.com twitter.com',s=>`https://x.com/search?q=${q(s)}&f=live`,'public posts, threads and replies','native search may require login; known-post mirror is not reply coverage'),
   threads:S('core','threads.com threads.net',s=>`https://www.threads.com/search?q=${q(s)}`,'public posts and visible replies','index and native public pages when accessible'),
   linkedin:S('core','linkedin.com',s=>`https://www.linkedin.com/search/results/content/?keywords=${q(s)}`,'public posts, articles, jobs and visible comments','native search may be gated; public post embed excerpt only'),
@@ -51,6 +51,7 @@ function plan(source, query, days=30, clock=new Date()) {
   const row = catalog[source];
   if (!row || !Object.hasOwn(catalog,source)) throw Error('unknown_source');
   const after = new Date(clock.getTime() - days * 86400000).toISOString().slice(0,10);
+  if(source==='reddit')return {source,tier:row.tier,nativeUrl:null,indexQueries:[],after,evidence:row.evidence,limit:row.limit,next:['Stop: Reddit approval required. Do not use feeds, archives or mirrors.']};
   return { source, tier:row.tier, nativeUrl:row.native?.(query)||null, indexQueries:row.domains.length ? row.domains.map(d=>`site:${d} ${query}`) : [query], after,
     evidence:row.evidence, limit:row.limit, next:['host native connector if already available without login','signed-out native browser','host web index discovery; open and verify the originating page','source-specific public embed/feed/mirror; disclose provenance','record unavailable rather than create accounts or bypass gates'] };
 }
