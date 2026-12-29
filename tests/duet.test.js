@@ -90,7 +90,7 @@ test('Deep plans preserve both bounds on every route and reject impossible dates
   assert.throws(()=>deep('--until','2026-02-30'));
 });
 
-const {youtubeArchive,discover,archiveScan,indexSearch,bulk,tiktokCaption}=require('../scripts/people-research');
+const {publisherCaptions,youtubeArchive,discover,archiveScan,indexSearch,bulk,tiktokCaption}=require('../scripts/people-research');
 const {publicSources}=require('../scripts/public-sources');
 test('TikTok ISO language and blocked track host without URLs',async()=>{
   const ok=await tiktokCaption({},'en',async()=>({transcript:'speech',language:'eng-US',segments:[]}));
@@ -299,4 +299,25 @@ test('video filter never treats a 429 or wrong ID as no hits',async()=>{
 test('Reddit discovery makes zero requests and reports approval, not empty results',async()=>{
   let calls=0;const r=await discover('libraries',['reddit'],fakeCloud(async()=>{calls++;return new Response('')}));
   assert.equal(calls,0);assert.equal(r.reddit.coverage,'blocked');assert.equal(r.reddit.error,'reddit_approval_required');assert.deepEqual(r.reddit.fallback.indexQueries,[]);
+});
+
+const ocwPage='https://ocw.mit.edu/courses/sample/resources/lesson/';
+const ocwTrack='<track kind="captions" srclang="en" default src="/courses/sample/0123456789abcdef0123456789abcdef_IPSaG9RRc-k.vtt">';
+const ocwPlayer=tracks=>'<video id="video-player-IPSaG9RRc-k-test" data-setup=\'{&#34;sources&#34;:[{"type":"video/youtube","src":"https://www.youtube.com/embed/IPSaG9RRc-k"}]}\'>'+tracks+'</video>';
+test('publisher matches player, setup and track; only reads the default on MIT',async()=>{
+  const calls=[];const alt=ocwTrack.replace(' default','').replace('0123456789abcdef0123456789abcdef_IPSaG9RRc-k.vtt','IPSaG9RRc-k_captions.webvtt');
+  const r=await publisherCaptions('https://youtu.be/IPSaG9RRc-k',ocwPage,fakeCloud(async url=>{
+    calls.push(url);return new Response(url===ocwPage?ocwPlayer(alt+ocwTrack):'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nExample\n');
+  }));
+  assert.equal(r.status,'ok');assert.equal(r.segments.length,1);assert.equal(r.youtubeAccessed,false);assert.deepEqual(calls,[ocwPage,'https://ocw.mit.edu/courses/sample/0123456789abcdef0123456789abcdef_IPSaG9RRc-k.vtt']);
+});
+test('publisher rejects wrong IDs, ambiguous tracks, spoofed hosts and cross-course paths',async()=>{
+  const id='IPSaG9RRc-k';await assert.rejects(publisherCaptions(id,ocwPage.replace('edu','edu.example')));
+  for(const html of [ocwPlayer(ocwTrack).replace('embed/'+id,'embed/abcdefghij0'),ocwPlayer(ocwTrack.replace(id,'abcdefghij0')),ocwPlayer(ocwTrack+ocwTrack),ocwPlayer(ocwTrack.replace('/courses/sample/','/courses/other/')),ocwPlayer(ocwTrack.replace('/courses/','https://example.org/courses/'))]){
+    let calls=0;const r=await publisherCaptions(id,ocwPage,fakeCloud(async()=>{calls++;return new Response(html)}));assert.equal(calls,1);assert.equal(r.status,'unavailable');
+  }
+});
+test('publisher stops on refusal and never treats HTML as captions',async()=>{
+  let calls=0;const blocked=await publisherCaptions('IPSaG9RRc-k',ocwPage,fakeCloud(async()=>{calls++;return new Response('',{status:429})}));assert.equal(calls,1);assert.equal(blocked.status,'rate_limited');
+  const bad=await publisherCaptions('IPSaG9RRc-k',ocwPage,fakeCloud(async url=>new Response(url===ocwPage?ocwPlayer(ocwTrack):'<html>Not a track</html>')));assert.equal(bad.error,'invalid_vtt');
 });
