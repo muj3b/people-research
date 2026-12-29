@@ -40,6 +40,10 @@ This compares workflows, not speed or completeness. No People Research meter, cr
 
 You can also ask it to read **your** For You feed (or a similar home feed) if you’re already signed in and your agent can use that browser. It’s opt-in, and it won’t pass off your recommendations as what everyone is seeing. [How feed sampling works.](PERSONALIZED_FEEDS.md)
 
+## Aside Browser
+
+Keep your existing Aside integrations and host-specific skill instructions. Use the platform readers available in Aside first. If your setup has a separate host wrapper, update the upstream bundle without replacing that wrapper. Duet’s network settings and terminal commands are not required for Aside.
+
 ## Claude Duet: cloud only
 
 Use [the terminal setup](DUET.md) before trying the browser. Under **Settings > Account > Network access**, keep **Limited** and approve only the exact hosts you need. No personal computer or social account is needed for public routes. In the cloud checkout, put public video links in `videos.txt`, one per line, then run:
@@ -52,10 +56,12 @@ For direct post text or replies, pass a file of public permalinks to `posts --fi
 
 This returns separate search leads, timed transcripts where available, duplicates, missing readers and remaining URLs. In our Duet test two known TikTok videos returned full speech tracks; YouTube search returned leads but the sampled video pages hit a check. Duet refused the Reddit host. [See live coverage and limits](COVERAGE.md). A successful unit test isn't proof a site is available.
 
+**What a result means:** YouTube discovery is not a transcript. For supported MIT OCW lectures, use [publisher captions](DUET.md#timed-captions-directly-from-a-publisher). For historical text, use the licensed YouTube archive. Optional web-index results are links only. Anonymous Reddit collection is disabled: RSS was retired and automated access needs approval. None of these commands requires signing in.
+
 ## Try it on something real
 
 - **“Find the best TikTok hooks about my niche from the last seven days.”** Get a dated sample sorted by views, with the opening lines or slides linked to the original posts. Old and undated hits don’t sneak into the rankings.
-- **“What do owners regret about buying this?”** Start with Reddit threads, TikTok clips, and YouTube reviews. Read the actual comments and transcripts, link the receipts, and show where owners disagree.
+- **“What do owners regret about buying this?”** Start with public discussion threads, TikTok clips, and YouTube reviews. Read the actual comments and transcripts, link the receipts, and show where owners disagree.
 - **“What are people saying about NVDA before earnings?”** Pull the public discussion and the market snapshot. Keep claims, sentiment, and prices separate.
 
 Give your agent a link or a question. For deep research it aims to read **50+ relevant original posts**, not just gather 50 links, and gives you the brief, table, or answer you asked for. It tells you the actual count if it comes up short. [How the count works.](DEEP_RESEARCH.md)
