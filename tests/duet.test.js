@@ -125,3 +125,14 @@ test('GitHub 422 splits issue/PR queries, 403 stops immediately',async()=>{
     if(code===422){assert.match(seen[1],/is:issue/);assert.match(seen[2],/is:pull-request/);}
   }
 });
+
+test('TikTok creator discovery checks privacy, attribution, exact string IDs and duplication',async()=>{
+  const {creatorDiscovery}=require('../scripts/people-research');
+  const v={id:'7123456789012345678',authorUniqueId:'demo',privateItem:false,desc:'One',playAddr:'not-for-output'};
+  const videoList=[v,v,{...v,id:'7123456789012345679',privateItem:true},{...v,id:'7123456789012345680',authorUniqueId:'other'},
+    {...v,id:'7123456789012345681',privateItem:undefined},{...v,id:7123456789012345678}];
+  const r=await creatorDiscovery('demo',{fetchImpl:async()=>new Response('<script type="application/json">'+JSON.stringify({nested:{videoList}})+'</script>')});
+  assert.equal(r.postsScanned,6);assert.equal(r.candidates.length,1);assert.equal(r.candidates[0].id,v.id);
+  assert(!JSON.stringify(r).includes('not-for-output'));
+  await assert.rejects(creatorDiscovery('bad/handle'));
+});
