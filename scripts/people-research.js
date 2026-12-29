@@ -572,9 +572,51 @@ async function archiveScan(query,{offset=0,pages=1,limit=5,...opts}={}){
   return out;
 }
 
+function archiveVideoId(value){
+  const raw=typeof value==='string'?value:value?.url;
+  if(typeof raw!=='string')throw Error('expected a public YouTube URL or ID');
+  if(/^[-\w]{11}$/.test(raw))return raw;
+  const u=new URL(raw),h=u.hostname;let id;
+  if(u.protocol==='https:'&&!u.port&&!u.username&&!u.password){
+    if(h==='youtu.be')id=u.pathname.match(/^\/([-\w]{11})\/?$/)?.[1];
+    if(['youtube.com','www.youtube.com','m.youtube.com','music.youtube.com'].includes(h)){
+      id=u.pathname==='/watch'&&u.searchParams.getAll('v').length===1?u.searchParams.get('v'):u.pathname.match(/^\/(?:shorts|live|embed)\/([-\w]{11})\/?$/)?.[1];
+    }
+  }
+  if(!id||!/^[-\w]{11}$/.test(id))throw Error('invalid YouTube link');return id;
+}
+async function youtubeArchive(inputs,query,{limit=5,offset=0,...opts}={}){
+  const ids=[...new Set(inputs.map(archiveVideoId))],term=query?.trim();
+  if(ids.length>25||!!ids.length===(query!==undefined)||!Number.isSafeInteger(offset)||offset<0||offset>2000000||!Number.isInteger(limit)||limit<1||limit>25)throw Error('use 1-25 public video IDs or a single public topic');
+  if(!ids.length&&!/^[\p{L}\p{N}][\p{L}\p{N} .-]{1,99}$/u.test(term||''))throw Error('use 2-100 letters, digits, spaces, dots or hyphens');
+  const where=ids.length?ids.map(id=>`"id"='${id}'`).join(' OR '):`"text" LIKE '%${term}%'`;
+  const length=ids.length||limit;
+  const params=new URLSearchParams({dataset:'common-pile/youtube',config:'default',split:'train',where,length:String(length),offset:String(offset)});
+  const out={dataset:'common-pile/youtube',partial:true,verifiedOriginals:0,mode:ids.length?'exact_id':'case_sensitive_substring',matches:[],excluded:[]};
+  const r=await extra.request('https://datasets-server.huggingface.co/filter?'+params,{...opts,timeoutMs:35000});
+  if(!r.ok)return {...out,status:r.retrievalStatus||'error',error:r.error,http:r.status};
+  const {rows,num_rows_total:total}=r.data||{};
+  if(!Array.isArray(rows)||!Number.isSafeInteger(total)||total<0||rows.length!==Math.min(length,Math.max(0,total-offset))||ids.length&&total>length)return {...out,status:'invalid_response'};
+  const seen=new Set();
+  for(const entry of rows){
+    const a=entry?.row,m=a?.metadata;
+    if(typeof a?.id!=='string'||!/^[-\w]{11}$/.test(a.id)||seen.has(a.id)||ids.length&&!ids.includes(a.id))return {...out,matches:[],status:'invalid_response'};
+    seen.add(a.id);
+    const reason=!Array.isArray(entry.truncated_cells)||entry.truncated_cells.length?'truncated_or_unknown':
+      typeof a.text!=='string'||!a.text.trim()?'empty_text':
+      m?.license!=='Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/'?'license':
+      m.url!=='https://www.youtube.com/watch?v='+a.id?'source_mismatch':term&&!a.text.includes(term)?'term_mismatch':null;
+    if(reason){out.excluded.push({id:a.id,reason});continue;}
+    out.matches.push({id:a.id,url:m.url,license:m.license,channelId:a.channel_id??null,creatorName:null,title:a.title,published:a.published_time,cataloged:a.cataloged_time,provenance:'archived_plain_text',timed:false,verifiedOriginal:false,text:a.text});
+  }
+  if(ids.length){out.notInViewer=ids.filter(id=>!seen.has(id));out.matches.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));}
+  else out.nextOffset=offset+rows.length<total?offset+rows.length:null;
+  return {...out,status:'ok',viewerMatches:total};
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | archive --query TERM [--pages 4 --offset 0] | web-index --query PUBLIC_TOPIC --sources x,facebook,tiktok,telegram | discover --sources telegram|youtube --channel NAME_OR_ID [--query TERM] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | youtube-archive --url URL_OR_ID [--url URL_OR_ID] | youtube-archive --query PUBLIC_TOPIC | archive --query TERM [--pages 4 --offset 0] | web-index --query PUBLIC_TOPIC --sources x,facebook,tiktok,telegram | discover --sources telegram|youtube --channel NAME_OR_ID [--query TERM] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
     offset:{type:'string'}, 'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, channel:{type:'string'}, creator:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
@@ -589,6 +631,11 @@ async function main() {
     return json(feeds.feedSample(await read(values.file),values.sources,settings));
   }
   if(values.personalized)throw Error('--personalized is only for feed-plan or feed-sample');
+  if(command==='youtube-archive'){
+    const lookup=values.query===undefined;
+    if(Object.keys(values).some(k=>!['language','model',...(lookup?['url','file']:['query','limit','offset'])].includes(k))||!lookup&&values.query.length!==1)throw Error('use --url/--file OR --query with optional --limit and --offset');
+    return json(await youtubeArchive(lookup?await readItems(values):[],values.query?.[0],{...cfg,limit:number(values.limit,5,25),offset:Number(values.offset??0)}));
+  }
   if(command==='archive'||command==='web-index'){
     const allowed=['language','model','query','limit',...(command==='archive'?['offset','pages']:['sources'])];
     if(values.query?.length!==1||Object.keys(values).some(k=>!allowed.includes(k)))throw Error('use one public topic and supported options only');
@@ -741,5 +788,5 @@ async function main() {
   if (command === 'hn-comments' && /^\d{1,12}$/.test(values.id || '')) return json(await native.hnCommentTree(values.id, { ...cfg, includeComments: true, max: number(values.limit, 20, 50) }));
   throw Error('unknown command or missing arguments; see --help');
 }
-module.exports = { archiveScan, indexSearch, batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
+module.exports = { youtubeArchive, archiveScan, indexSearch, batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
