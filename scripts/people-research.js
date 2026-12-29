@@ -615,11 +615,44 @@ async function youtubeArchive(inputs,query,{limit=5,offset=0,...opts}={}){
   return {...out,status:'ok',viewerMatches:total};
 }
 
+// Publisher-owned timed text, not a request to YouTube or a transcript index.
+async function publisherCaptions(video,pageUrl,opts=cfg){
+  const id=archiveVideoId(video);
+  const pageMatch=typeof pageUrl==='string'&&pageUrl.match(/^https:\/\/ocw\.mit\.edu(\/courses\/[a-z0-9_-]+\/)resources\/[a-z0-9_-]+\/$/i);
+  if(!pageMatch)throw Error('expected a canonical MIT OpenCourseWare resource URL');
+  const failure=(r,stage)=>({status:r.retrievalStatus||'unavailable',error:r.error,http:r.status,stage});
+  const page=await extra.request(pageUrl,opts,'text');if(!page.ok)return failure(page,'publisher_page');
+  const html=page.body.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
+  const attr=(s,k)=>new RegExp('\\s'+k+'\\s*=\\s*(["\x27])([\\s\\S]*?)\\1','i').exec(s)?.[2]?.replace(/&quot;/g,'"').replace(/&amp;/g,'&');
+  const tracks=[];
+  for(const [,tag,body] of html.matchAll(/<video\b([^>]*)>([\s\S]*?)<\/video>/gi)){
+    if(!attr(tag,'id')?.startsWith('video-player-'+id+'-'))continue;
+    let setup;try{setup=JSON.parse(attr(tag,'data-setup').replace(/&#(?:0*34|x0*22);/gi,'"'))}catch{continue}
+    if(!setup?.sources?.some?.(x=>x?.type==='video/youtube'&&x.src==='https://www.youtube.com/embed/'+id))continue;
+    for(const [track] of body.matchAll(/<track\b[^>]*>/gi)){
+      if(attr(track,'srclang')!=='en'||attr(track,'kind')!=='captions')continue;
+      const path=attr(track,'src');if(!path?.startsWith(pageMatch[1]))continue;
+      const name=path.slice(pageMatch[1].length);
+      if(name!==id+'_captions.webvtt'&&name.replace(/^[a-f0-9]{32}_/i,'')!==id+'.vtt')continue;
+      tracks.push({url:'https://ocw.mit.edu'+path,preferred:/\sdefault(?:\s|=|\/?>)/i.test(track)});
+    }
+  }
+  const candidates=tracks.some(t=>t.preferred)?tracks.filter(t=>t.preferred):tracks;
+  if(candidates.length!==1)return {status:'unavailable',error:'no_unique_verified_english_track'};
+  const track=candidates[0].url,file=await extra.request(track,opts,'text');
+  if(!file.ok)return failure(file,'publisher_track');
+  const body=file.body.replace(/^\uFEFF/,'');
+  if(!/^WEBVTT(?:\s|$)/.test(body)||/<html\b|<!doctype/i.test(body))return {status:'unavailable',error:'invalid_vtt'};
+  const {text,segments}=native.parseVtt(body,true);
+  if(!text||!segments.length||segments.some((s,i)=>s.end<=s.start||i&&s.start<segments[i-1].start))return {status:'unavailable',error:'invalid_timing'};
+  return {status:'ok',id,provenance:'publisher_vtt',publisher:'MIT OpenCourseWare',pageUrl,track,language:'en',youtubeAccessed:false,license:html.includes('creativecommons.org/licenses/by-nc-sa/4.0')?'CC BY-NC-SA 4.0':null,text,segments};
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | youtube-archive --url URL_OR_ID [--url URL_OR_ID] | youtube-archive --query PUBLIC_TOPIC | archive --query TERM [--pages 4 --offset 0] | web-index --query PUBLIC_TOPIC --sources x,facebook,tiktok,telegram | discover --sources telegram|youtube --channel NAME_OR_ID [--query TERM] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | publisher-captions --url VIDEO_ID --publisher MIT_RESOURCE_URL | youtube-archive --url URL_OR_ID [--url URL_OR_ID] | youtube-archive --query PUBLIC_TOPIC | archive --query TERM [--pages 4 --offset 0] | web-index --query PUBLIC_TOPIC --sources x,facebook,tiktok,telegram | discover --sources telegram|youtube --channel NAME_OR_ID [--query TERM] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    offset:{type:'string'}, 'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, channel:{type:'string'}, creator:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    publisher:{type:'string'}, offset:{type:'string'}, 'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, channel:{type:'string'}, creator:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -632,6 +665,10 @@ async function main() {
     return json(feeds.feedSample(await read(values.file),values.sources,settings));
   }
   if(values.personalized)throw Error('--personalized is only for feed-plan or feed-sample');
+  if(command==='publisher-captions'){
+    if(values.url?.length!==1||!values.publisher||values.language!=='en'||Object.keys(values).some(k=>!['url','publisher','language','model'].includes(k)))throw Error('use one --url VIDEO_ID and --publisher MIT_RESOURCE_URL');
+    return json(await publisherCaptions(values.url[0],values.publisher));
+  }
   if(command==='youtube-archive'){
     const lookup=values.query===undefined;
     if(Object.keys(values).some(k=>!['language','model',...(lookup?['url','file']:['query','limit','offset'])].includes(k))||!lookup&&values.query.length!==1)throw Error('use --url/--file OR --query with optional --limit and --offset');
@@ -789,5 +826,5 @@ async function main() {
   if (command === 'hn-comments' && /^\d{1,12}$/.test(values.id || '')) return json(await native.hnCommentTree(values.id, { ...cfg, includeComments: true, max: number(values.limit, 20, 50) }));
   throw Error('unknown command or missing arguments; see --help');
 }
-module.exports = { youtubeArchive, archiveScan, indexSearch, batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
+module.exports = { publisherCaptions, youtubeArchive, archiveScan, indexSearch, batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
