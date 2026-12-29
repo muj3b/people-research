@@ -229,3 +229,10 @@ test('Direct replies respect visibility and compare actual counts with reported 
     if(hide)assert(!JSON.stringify(r).includes('response'));
   }
 });
+
+test('Do not guess missing reply bodies or count them as visible text',async()=>{
+  const url='https://mastodon.social/@demo/123';
+  const item={visibility:'public',in_reply_to_id:'123',url:url+'1',content:''};
+  const [r]=await comments([url],5,{minDelayMs:0,fetchImpl:async link=>Response.json(link.endsWith('/context')?{descendants:[item,{...item,visibility:'unlisted'},{...item,url:url+'2',content:'shown'}]}:{visibility:'public',url,content:'parent',replies_count:4})});
+  assert.equal(r.skippedEmpty,1);assert.equal(r.skippedVisibility,1);assert.equal(r.unaccounted,1);assert.equal(r.commentCount,1);assert(r.partial);
+});
