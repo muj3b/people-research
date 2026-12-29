@@ -46,7 +46,7 @@ async function request(url,cfg={},kind='json'){
     const {response,body}=result;
     if(response.url&&new URL(response.url).origin!==u.origin)return errorResult('unexpected_redirect_rejected',response.status);
     const wait=retryAfter(response.headers?.get?.('retry-after'));
-    if(!response.ok){let providerError='';try{providerError=JSON.parse(body)?.error||'';}catch(_){}const err=errorResult(/timeout/i.test(providerError)?'upstream_timeout':'http_'+response.status,response.status);if(wait)err.retryAfterMs=wait;return err;}
+    if(!response.ok){if(response.status===403&&u.hostname==='api.github.com'&&body.includes('GitHub access to this repository is not enabled for this session'))return errorResult('host_repository_permission_required',403);let providerError='';try{providerError=JSON.parse(body)?.error||'';}catch(_){}const err=errorResult(/timeout/i.test(providerError)?'upstream_timeout':'http_'+response.status,response.status);if(wait)err.retryAfterMs=wait;return err;}
     if(!body.trim())return errorResult('empty_response',response.status);
     if(/<html[\s>]/i.test(body) && (/<(?:title|h1)[^>]*>[^<]{0,100}(?:access denied|just a moment|verify you are human|checking your browser|security verification|captcha)[^<]*<\//i.test(body)||/<(?:form|div)\b[^>]*(?:id|class)=["'](?:cf-challenge|challenge-form|captcha-container|px-captcha)\b/i.test(body)))return {...errorResult('challenge_page',response.status),retrievalStatus:'blocked'};
     if(kind==='text')return {ok:true,status:response.status,body};
