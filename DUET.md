@@ -9,7 +9,7 @@ Open **Settings > Account > Network access** in Duet. Keep **Limited**. This acc
 - YouTube: www.youtube.com. TikTok: www.tiktok.com and, only for a real public speech track, the exact subtitle hostname shown by the collector (for example v16m-webapp.tiktokcdn-us.com). Never copy a signed track URL into chat or logs.
 - Public pages: www.instagram.com, www.facebook.com, x.com, www.threads.com, www.linkedin.com, www.pinterest.com, www.snapchat.com. A reachable page is not proof of search, comments or media access.
 - Feeds and search: public.api.bsky.app, hn.algolia.com, hacker-news.firebaseio.com, api.stackexchange.com, api.github.com, dev.to, mastodon.social, lemmy.world, api.dailymotion.com. Choose only relevant hosts. For a specific Discourse forum use its verified host.
-- If saving a domain fails, check the saved list. Do not claim it was added. In the December 2026 test the UI rejected www.reddit.com and stackoverflow.com. Do not substitute another hostname to evade policy. Treat a permitted, separately sourced archive as historical leads only, never current Reddit access.
+- If saving a domain fails, check the saved list. Do not claim it was added. In the December 2026 test the UI rejected www.reddit.com and stackoverflow.com. Do not substitute another hostname to evade policy. Treat a permitted, separately sourced archive as historical leads only, never current Reddit access. Reddit requires [approval for automated activity](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) and [registered OAuth for its API](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
 
 ## Run a real batch
 
@@ -18,12 +18,14 @@ Use a clean cloud checkout. No package installation is required for discovery. U
 ```sh
 export NODE_USE_ENV_PROXY=1
 node scripts/people-research.js doctor --live
-node scripts/people-research.js discover --query 'public libraries' --query 'library funding' --sources youtube,tiktok,reddit,bluesky,hackernews,github,lemmy,stackexchange,dailymotion --limit 12 --pages 2
+node scripts/people-research.js discover --query 'public libraries' --query 'library funding' --sources youtube,tiktok,bluesky,hackernews,github,lemmy,stackexchange,dailymotion --limit 12 --pages 2
 node scripts/people-research.js discover --query 'javascript' --tag javascript --sources mastodon,devto
 node scripts/people-research.js bulk --query 'public libraries' --sources youtube,tiktok,dailymotion --file videos.txt --limit 5 --pages 1 --maxItems 10
-node scripts/people-research.js discover --sources bluesky --actor bsky.app --query bluesky --days 365
+node scripts/people-research.js discover --sources bluesky --actor bsky.app --query bluesky --days 365 --limit 25 --pages 5
 node scripts/people-research.js transcripts --file videos.txt --limit 25 --language en
 ```
+
+For a known TikTok creator, replace HANDLE with the public handle without @: `node scripts/people-research.js bulk --sources tiktok --creator HANDLE --limit 12 --maxItems 12`. Use discover in place of bulk for links only. This reads a bounded public creator embed, not keyword search or full history. It accepts only matching authors, public items and exact string IDs. Treat missing dates as unknown; check the original before counting recency. A 429 ends the route. Do not infer a transcript from the description.
 
 **bulk** accepts up to eight queries and up to 100 input URLs. --limit is per page, --pages defaults to 2. --maxItems limits native transcript attempts (default 10, maximum 25). No remote provider, ASR or browser is called. Inspect duplicateInputs, skippedNoReader, stoppedSources and remaining. A URL is not proof that speech was read. Use --actor only for a known public Bluesky handle; this filters that feed, not global search.
 
