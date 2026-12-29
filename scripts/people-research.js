@@ -543,7 +543,7 @@ async function indexSearch(query,sources,cfg={}){
 async function archiveScan(query,{offset=0,pages=1,limit=5,...opts}={}){
   const term=query?.trim().toLowerCase();
   if(!term||term.length>200||/[\r\n]/.test(term)||![offset,pages,limit].every(Number.isSafeInteger)||offset<0||offset>2000000||pages<1||pages>10||limit<1||limit>25)throw Error('invalid archive scan');
-  const out={dataset:'common-pile/youtube',partial:true,offset,nextOffset:offset,scanned:0,eligible:0,skipped:0,viewerRows:null,verifiedOriginals:0,matches:[],stop:'page_limit'};
+  const out={dataset:'common-pile/youtube',partial:true,offset,nextOffset:offset,scanned:0,eligible:0,skipped:0,skipReasons:{},matchMode:'case_insensitive_literal_substring',viewerRows:null,verifiedOriginals:0,matches:[],stop:'page_limit'};
   const seen=new Set();
   for(let i=0;i<pages;i++){
     const url='https://datasets-server.huggingface.co/rows?dataset=common-pile%2Fyoutube&config=default&split=train&length=25&offset='+out.nextOffset;
@@ -556,7 +556,12 @@ async function archiveScan(query,{offset=0,pages=1,limit=5,...opts}={}){
       if(entry?.row_idx!==out.nextOffset||out.nextOffset>=total){out.stop='invalid_offset';return out;}
       out.scanned++;out.nextOffset++;
       const a=entry.row,m=a?.metadata;
-      if(!Array.isArray(entry.truncated_cells)||entry.truncated_cells.length||typeof a?.text!=='string'||!a.text.trim()||typeof a.id!=='string'||!/^[-\w]{11}$/.test(a.id)||m?.license!=='Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/'||m.url!=='https://www.youtube.com/watch?v='+a.id||seen.has(a.id)){out.skipped++;continue;}
+      const reason=!Array.isArray(entry.truncated_cells)||entry.truncated_cells.length?'truncated_or_unknown':
+        typeof a?.text!=='string'||!a.text.trim()?'empty_text':
+        typeof a.id!=='string'||!/^[-\w]{11}$/.test(a.id)?'invalid_id':
+        m?.license!=='Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/'?'license':
+        m.url!=='https://www.youtube.com/watch?v='+a.id?'source_mismatch':seen.has(a.id)?'duplicate':null;
+      if(reason){out.skipped++;out.skipReasons[reason]=(out.skipReasons[reason]||0)+1;continue;}
       seen.add(a.id);out.eligible++;
       const mentions=a.text.toLowerCase().split(term).length-1;
       if(mentions)out.matches.push({id:a.id,url:m.url,license:m.license,channelId:a.channel_id??null,creatorName:null,title:a.title,published:a.published_time,cataloged:a.cataloged_time,mentions,provenance:'archived_plain_text',timed:false,verifiedOriginal:false,text:a.text});
