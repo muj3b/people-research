@@ -23,6 +23,10 @@ People Research is a public social-research workflow, not a private firehose. No
 
 With Limited mode and exact hosts approved, cloud-terminal YouTube search returned leads; automated traffic checks prevented the sampled video reads. Public TikTok links yielded two complete English transcripts (19 and 13 segments) via the bulk CLI. TikTok keyword search was empty. Dailymotion search returned leads, but no caption tracks were found in the sample. A known Bluesky account feed returned posts where general search failed. GitHub may use host-managed access; do not claim a fully anonymous transport based on a public result.
 
+Terminal retest, December 29: Telegram's named public preview returned the newest five posts and five in-window matches for “update.” The YouTube channel RSS endpoint returned HTTP 503, distinct from working keyword discovery. The official Dailymotion subtitle list returned zero tracks on both videos in a direct CLI check; timed parsing is fixture-tested only. The Vimeo player refused the cloud request. The TikTok creator command returned 429 and remains unverified. Threads and Pinterest search were excluded from terminal crawling by site rules.
+
+Public-link reads: one full body each from DEV, Bluesky, Mastodon and Lemmy matched the corresponding API responses. A direct GitHub issue lookup was denied by the session's repository policy even though search had worked. Public replies were available on all four tested community services; the CLI filters signed-out opt-outs and reports skipped items. These are sample results, not promises about every post.
+
 In separate signed-out cloud browser tests, Instagram showed a caption, 11 comments and all four slides of one post; Facebook showed a post and four of six comments. Those are not terminal results. Duet refused the Reddit hostname. An archive, indexed link or browser success elsewhere does not prove direct Reddit access here. Do not bypass host refusals, sign-in requirements, throttling or challenges.
 
 ## Competitor scope checked
