@@ -40,6 +40,16 @@ This compares workflows, not speed or completeness. No People Research meter, cr
 
 You can also ask it to read **your** For You feed (or a similar home feed) if you’re already signed in and your agent can use that browser. It’s opt-in, and it won’t pass off your recommendations as what everyone is seeing. [How feed sampling works.](PERSONALIZED_FEEDS.md)
 
+## Claude Duet: cloud only
+
+Use [the terminal setup](DUET.md) before trying the browser. Under **Settings > Account > Network access**, keep **Limited** and approve only the exact hosts you need. No personal computer or social account is needed for public routes. In the cloud checkout, put public video links in `videos.txt`, one per line, then run:
+
+```sh
+NODE_USE_ENV_PROXY=1 node scripts/people-research.js bulk --file videos.txt --query 'public libraries' --sources youtube,tiktok,dailymotion --pages 1 --limit 5 --maxItems 10
+```
+
+This returns separate search leads, timed transcripts where available, duplicates, missing readers and remaining URLs. In our Duet test two known TikTok videos returned full speech tracks; YouTube search returned leads but the sampled video pages hit a check. Duet refused the Reddit host. [See live coverage and limits](COVERAGE.md). A successful unit test isn't proof a site is available.
+
 ## Try it on something real
 
 - **“Find the best TikTok hooks about my niche from the last seven days.”** Get a dated sample sorted by views, with the opening lines or slides linked to the original posts. Old and undated hits don’t sneak into the rankings.
