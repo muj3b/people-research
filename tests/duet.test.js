@@ -209,3 +209,23 @@ test('Lemmy reply list excludes removed and unrelated entries',async()=>{
   const [r]=await comments(['https://lemmy.world/post/12'],5,{minDelayMs:0,fetchImpl:async url=>Response.json(url.includes('comment/list')?{comments:[c,{...c,post_id:13,id:26},{...c,removed:true,id:25}].map(comment=>({comment}))}:{post_view:{post:{id:12,body:'parent'}}})});
   assert.equal(r.commentCount,1);assert.equal(r.comments[0].url,'https://lemmy.world/comment/23');
 });
+
+test('Guest opt-outs never return post text from a Bluesky profile or feed',async()=>{
+  const native=require('../scripts/people-research-native');
+  const author={did:'did:plc:abc',handle:'demo.example',labels:[{val:'!no-unauthenticated'}]};
+  const post={uri:'at://did:plc:abc/app.bsky.feed.post/abc',author,record:{text:'excluded'}};
+  const opts={minDelayMs:0,attempts:1,fetchImpl:async url=>Response.json(url.includes('getProfile')?author:{feed:[{post}],posts:[post]})};
+  const [r]=await posts(['https://bsky.app/profile/demo.example/post/abc'],1,opts);
+  const a=await native.blueskyAuthorFeed('demo.example',opts), b=await native.blueskySearch('example',opts);
+  for(const row of [r,a,b]){assert.equal(row.skippedVisibility,1);assert(!JSON.stringify(row).includes('excluded'));}
+});
+test('Direct replies respect visibility and compare actual counts with reported totals',async()=>{
+  const author={did:'did:plc:abc',handle:'demo.example'},uri='at://did:plc:abc/app.bsky.feed.post/abc';
+  const post={uri,author,replyCount:1,record:{text:'parent'}};
+  for(const hide of [true,false]){
+    const child={uri:uri+'x',author:{...author,labels:hide?[{val:'!no-unauthenticated'}]:[]},record:{reply:{parent:{uri}},text:'response'}};
+    const [r]=await comments(['https://bsky.app/profile/demo.example/post/abc'],5,{minDelayMs:0,fetchImpl:async url=>Response.json(url.includes('getProfile')?author:url.includes('getPostThread')?{thread:{post,replies:[{post:child}]}}:{posts:[post]})});
+    assert.equal(r.commentCount,hide?0:1);assert.equal(r.partial,hide);assert.equal(r.skippedVisibility,hide?1:0);
+    if(hide)assert(!JSON.stringify(r).includes('response'));
+  }
+});
