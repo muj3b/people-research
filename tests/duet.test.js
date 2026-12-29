@@ -192,3 +192,20 @@ test('Bluesky checks DID and exact post URI; private and removed posts are not e
   const rows=await posts(['https://bsky.app/profile/demo.example/post/abc','https://mastodon.social/@demo/123','https://lemmy.world/post/321'],10,{minDelayMs:0,fetchImpl:async url=>Response.json(url.includes('getProfile')?{did:'did:plc:abc',handle:'demo.example'}:url.includes('getPosts')?{posts:[{author:{did:'did:plc:abc'},uri:'at://did:plc:abc/app.bsky.feed.post/abc',record:{text:'post'}}]}:url.includes('lemmy')?{post_view:{post:{id:321,removed:true,body:'removed'}}}:{visibility:'private',url:'https://mastodon.social/@demo/123',content:'private'})});
   assert.equal(rows[0].evidence.text,'post');assert(!rows[1].evidence&&!rows[2].evidence);
 });
+
+const {comments}=require('../scripts/people-research');
+test('Only matching public replies count, caps and duplicate markers survive',async()=>{
+  const link='https://mastodon.social/@demo/123';
+  const reply={visibility:'public',in_reply_to_id:'123',content:'<p>First</p>',url:'https://mastodon.social/@other/125'};
+  const [r,dup]=await comments([link,link],1,{minDelayMs:0,fetchImpl:async url=>Response.json(url.endsWith('/context')?{descendants:[{...reply,visibility:'private',content:'hidden'},{...reply,in_reply_to_id:'122',content:'unrelated'},reply,{...reply,url:reply.url+'1'}]}:{visibility:'public',url:link,content:'parent'})});
+  assert.equal(r.commentCount,1);assert.equal(r.comments[0].text,'First');assert.equal(dup.duplicateOf,0);
+});
+test('GitHub repository denial is distinguished without copying provider bodies',async()=>{
+  const [r]=await comments(['https://github.com/demo/project/issues/2'],4,{minDelayMs:0,fetchImpl:async()=>new Response('GitHub access to this repository is not enabled for this session. do not echo',{status:403})});
+  assert.equal(r.error,'host_repository_permission_required');assert.equal(r.status,'blocked');assert(!JSON.stringify(r).includes('do not echo'));
+});
+test('Lemmy reply list excludes removed and unrelated entries',async()=>{
+  const c={post_id:12,content:'first',id:23};
+  const [r]=await comments(['https://lemmy.world/post/12'],5,{minDelayMs:0,fetchImpl:async url=>Response.json(url.includes('comment/list')?{comments:[c,{...c,post_id:13,id:26},{...c,removed:true,id:25}].map(comment=>({comment}))}:{post_view:{post:{id:12,body:'parent'}}})});
+  assert.equal(r.commentCount,1);assert.equal(r.comments[0].url,'https://lemmy.world/comment/23');
+});
