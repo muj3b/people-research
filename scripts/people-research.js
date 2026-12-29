@@ -353,7 +353,7 @@ async function posts(inputs, limit, opts=cfg) {
 }
 async function publicReplies(reader,cap,opts){
   const source=reader.route.replace(/_public$/,''), path=reader.id;
-  const result={source,comments:[],commentCount:0,skippedVisibility:0,partial:true};
+  const result={source,comments:[],commentCount:0,skippedVisibility:0,skippedEmpty:0,skippedDuplicate:0,skippedCap:0,partial:true};
   const fail=r=>({...result,status:r.status===429?'rate_limited':[401,403].includes(r.status)||r.retrievalStatus==='blocked'?'blocked':'unavailable',error:r.error||'public_reply_list_unavailable'});
   const original=await reader.get();
   if(!original.evidence)return {...fail(original),skippedVisibility:original.skippedVisibility||0};
@@ -361,7 +361,10 @@ async function publicReplies(reader,cap,opts){
   if(Number.isInteger(total)&&total>=0)result.reportedTotal=total;
   const seen=new Set();
   function add(url,text,date,author){
-    if(!url||typeof text!=='string'||!text.trim()||seen.has(url)||seen.size>=cap)return;
+    if(!url)return;
+    if(typeof text!=='string'||!text.trim()){result.skippedEmpty++;return;}
+    if(seen.has(url)){result.skippedDuplicate++;return;}
+    if(seen.size>=cap){result.skippedCap++;return;}
     seen.add(url);result.comments.push({url,text,date:extra.dateValue(date),author});
   }
   let r;
@@ -406,7 +409,9 @@ async function publicReplies(reader,cap,opts){
       if(Array.isArray(c.children))queue.push(...c.children.slice(0,250));
     }
   }
-  result.partial=result.reportedTotal===undefined||result.reportedTotal!==seen.size||result.skippedVisibility>0;
+  const accounted=seen.size+result.skippedVisibility+result.skippedEmpty+result.skippedCap;
+  if(result.reportedTotal!==undefined)result.unaccounted=Math.max(0,result.reportedTotal-accounted);
+  result.partial=result.reportedTotal===undefined||result.reportedTotal!==seen.size||accounted!==seen.size;
   return {...result,status:seen.size?'retrieved':'empty',commentCount:seen.size};
 }
 async function comments(inputs, cap, opts=cfg) {
