@@ -97,10 +97,10 @@ async function creatorDiscovery(handle,cfg={}) {
 }
 async function authorDiscovery(query,opts) {
   const match=query.toLowerCase(),candidates=[],seen=new Set();
-  let cursor, response, postsScanned=0;
+  let cursor, response, postsScanned=0, skippedVisibility=0;
   for(let page=0; page<(opts.pages||1); page++) {
     response=await native.blueskyAuthorFeed(opts.actor,{...opts,cursor});
-    postsScanned+=(response.candidates||[]).length;
+    skippedVisibility+=response.skippedVisibility||0;postsScanned+=(response.candidates||[]).length+(response.skippedVisibility||0);
     for(const item of response.candidates||[]) {
       if(seen.has(item.id)||!item.snippet.toLowerCase().includes(match))continue;
       seen.add(item.id);candidates.push({...item,text:item.snippet,provenance:'public_author_feed'});
@@ -108,7 +108,7 @@ async function authorDiscovery(query,opts) {
     if(response.error||!response.cursor||response.cursor===cursor||[401,403,429].includes(response.status))break;
     cursor=response.cursor;
   }
-  return {...response,candidates,postsScanned,partial:!!response?.cursor,note:'Known public Bluesky author feed; literal match, not global search.'};
+  return {...response,candidates,postsScanned,skippedVisibility,partial:!!response?.cursor,note:'Known public Bluesky author feed; literal match, not global search.'};
 }
 async function discover(query, sources, options) {
   const out = {};
@@ -295,26 +295,29 @@ function postReader(host,path,opts) {
     return {status:r.status,evidence:{...entry,url:'https://'+host+path,provenance:route}};
   }});
   let m;
-  if(host==='dev.to'&&/^\/[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(path))return build('devto_public','https://dev.to/api/articles'+path,x=>same(x.url)&&{articleId:x.id,title:x.title,text:x.body_markdown||extra.text(x.body_html),author:x.user?.username,date:x.published_at});
-  if(host==='mastodon.social'&&(m=path.match(/^\/@[a-z0-9_]+\/(\d+)$/i)))return build('mastodon_public','https://mastodon.social/api/v1/statuses/'+m[1],x=>x.visibility==='public'&&!x.reblog&&same(x.url)&&{text:extra.text(x.content),author:x.account?.acct,date:x.created_at});
+  if(host==='dev.to'&&/^\/[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(path))return build('devto_public','https://dev.to/api/articles'+path,x=>same(x.url)&&{articleId:x.id,replyTotal:x.comments_count,title:x.title,text:x.body_markdown||extra.text(x.body_html),author:x.user?.username,date:x.published_at});
+  if(host==='mastodon.social'&&(m=path.match(/^\/@[a-z0-9_]+\/(\d+)$/i)))return build('mastodon_public','https://mastodon.social/api/v1/statuses/'+m[1],x=>x.visibility==='public'&&!x.reblog&&same(x.url)&&{replyTotal:x.replies_count,text:extra.text(x.content),author:x.account?.acct,date:x.created_at});
   if(host==='lemmy.world'&&(m=path.match(/^\/post\/(\d+)$/)))return build('lemmy_public','https://lemmy.world/api/v3/post?id='+m[1],x=>{
     const p=x.post_view?.post;
-    return p&&String(p.id)===m[1]&&!p.deleted&&!p.removed&&{title:p.name,text:p.body,date:p.published,author:x.post_view.creator?.name};
+    return p&&String(p.id)===m[1]&&!p.deleted&&!p.removed&&{replyTotal:x.post_view.counts?.comments,title:p.name,text:p.body,date:p.published,author:x.post_view.creator?.name};
   });
-  if(host==='github.com'&&(m=path.match(/^\/([\w-]+)\/([\w.-]+)\/(issues|pull)\/(\d+)$/)))return build('github_public','https://api.github.com/repos/'+m[1]+'/'+m[2]+'/issues/'+m[4],x=>same(x.html_url)&&{title:x.title,text:x.body,date:x.created_at,author:x.user?.login});
+  if(host==='github.com'&&(m=path.match(/^\/([\w-]+)\/([\w.-]+)\/(issues|pull)\/(\d+)$/)))return build('github_public','https://api.github.com/repos/'+m[1]+'/'+m[2]+'/issues/'+m[4],x=>same(x.html_url)&&{replyTotal:x.comments,title:x.title,text:x.body,date:x.created_at,author:x.user?.login});
   if(host==='bsky.app'&&(m=path.match(/^\/profile\/([\w.-]+|did:plc:[a-z0-9]+)\/post\/([a-z0-9]+)$/i)))return {
     route:'bluesky_public',id:path,get:async()=>{
       const api='https://public.api.bsky.app/xrpc/';
       const profile=await extra.request(api+'app.bsky.actor.getProfile?actor='+encodeURIComponent(m[1]),opts);
       if(!profile.ok)return profile;
+      const hidden={status:200,error:'guest_visibility_restricted',skippedVisibility:1};
+      if(native.hiddenFromGuests(profile.data))return hidden;
       const {handle,did}=profile.data;
       if(!/^did:(plc|web):[\w.:%-]+$/.test(did)||![handle,did].includes(m[1]))return {error:'author_mismatch'};
       const uri='at://'+did+'/app.bsky.feed.post/'+m[2];
       const r=await extra.request(api+'app.bsky.feed.getPosts?uris='+encodeURIComponent(uri),opts);
       if(!r.ok)return r;
       const post=r.data.posts?.find(p=>p.uri===uri&&p.author?.did===did);
+      if(native.hiddenFromGuests(post))return hidden;
       if(!post?.record?.text?.trim())return {status:r.status,error:'unverified_or_empty_public_post'};
-      return {status:r.status,evidence:{uri,text:post.record.text,author:handle,date:post.record.createdAt,url:'https://bsky.app'+path,provenance:'bluesky_public'}};
+      return {status:r.status,evidence:{uri,replyTotal:post.replyCount,text:post.record.text,author:handle,date:post.record.createdAt,url:'https://bsky.app'+path,provenance:'bluesky_public'}};
     }
   };
   return null;
@@ -344,16 +347,18 @@ async function posts(inputs, limit, opts=cfg) {
     try{r=await get()}catch{r={error:'public_post_unavailable'}}
     if ([401,403,429].includes(r.status)||r.retrievalStatus==='blocked'||r.backoffSeconds)limited.add(route);
     const evidence = r.evidence || r.items?.[0] || r.candidates?.[0];
-    out.push({ index: i, route, id, status: evidence ? 'retrieved' : r.status===429?'rate_limited':limited.has(route)?'blocked':'unavailable', http: r.status, error: r.error, evidence });
+    out.push({ index: i, route, id, status: evidence ? 'retrieved' : r.status===429?'rate_limited':limited.has(route)?'blocked':'unavailable', http: r.status, error: r.error, skippedVisibility:r.skippedVisibility||0, evidence });
   }
   return out;
 }
 async function publicReplies(reader,cap,opts){
   const source=reader.route.replace(/_public$/,''), path=reader.id;
-  const result={source,comments:[],commentCount:0,partial:true};
+  const result={source,comments:[],commentCount:0,skippedVisibility:0,partial:true};
   const fail=r=>({...result,status:r.status===429?'rate_limited':[401,403].includes(r.status)||r.retrievalStatus==='blocked'?'blocked':'unavailable',error:r.error||'public_reply_list_unavailable'});
   const original=await reader.get();
-  if(!original.evidence)return fail(original);
+  if(!original.evidence)return {...fail(original),skippedVisibility:original.skippedVisibility||0};
+  const total=original.evidence.replyTotal;
+  if(Number.isInteger(total)&&total>=0)result.reportedTotal=total;
   const seen=new Set();
   function add(url,text,date,author){
     if(!url||typeof text!=='string'||!text.trim()||seen.has(url)||seen.size>=cap)return;
@@ -377,12 +382,15 @@ async function publicReplies(reader,cap,opts){
     const id=path.split('/').pop();
     r=await extra.request('https://mastodon.social/api/v1/statuses/'+id+'/context',opts);
     if(!r.ok||!Array.isArray(r.data.descendants))return fail(r);
+    result.skippedVisibility=r.data.descendants.filter(x=>x.in_reply_to_id===id&&x.visibility!=='public').length;
     for(const x of r.data.descendants)if(x.visibility==='public'&&!x.reblog&&x.in_reply_to_id===id&&/^https:\/\/[\w.-]+\//.test(x.url))add(x.url,extra.text(x.content),x.created_at,x.account?.acct);
   }else if(source==='bluesky'){
     const uri=original.evidence.uri;
     r=await extra.request('https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=1&parentHeight=0&uri='+encodeURIComponent(uri),opts);
     if(!r.ok||r.data.thread?.post?.uri!==uri||!Array.isArray(r.data.thread?.replies))return fail(r);
+    if(native.hiddenFromGuests(r.data.thread.post))return {...fail({error:'guest_visibility_restricted'}),skippedVisibility:1};
     for(const item of r.data.thread.replies){const p=item.post;
+      if(native.hiddenFromGuests(p)){result.skippedVisibility++;continue;}
       const m=p?.uri?.match(/^at:\/\/(did:(?:plc|web):[\w.:%-]+)\/app\.bsky\.feed\.post\/([a-z0-9]+)$/i);
       if(m&&m[1]===p.author?.did&&p.record?.reply?.parent?.uri===uri)add('https://bsky.app/profile/'+m[1]+'/post/'+m[2],p.record.text,p.record.createdAt,p.author.handle);
     }
@@ -398,6 +406,7 @@ async function publicReplies(reader,cap,opts){
       if(Array.isArray(c.children))queue.push(...c.children.slice(0,250));
     }
   }
+  result.partial=result.reportedTotal===undefined||result.reportedTotal!==seen.size||result.skippedVisibility>0;
   return {...result,status:seen.size?'retrieved':'empty',commentCount:seen.size};
 }
 async function comments(inputs, cap, opts=cfg) {
@@ -471,7 +480,7 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
         leads.push({url:c.url,title:c.title,date:c.date,dateStatus:c.dateStatus});
         if(!stopped.has(source)&&['youtube','tiktok','dailymotion','vimeo','twitch','rumble','soundcloud'].includes(source))add({url:c.url});
       }
-      reports.push({query:q,source,postsScanned:r.postsScanned,coverage:r.coverage,error:r.error||r.errors?.at(-1)?.error,leads});
+      reports.push({query:q,source,postsScanned:r.postsScanned,skippedVisibility:r.skippedVisibility||0,coverage:r.coverage,error:r.error||r.errors?.at(-1)?.error,leads});
     }
   }
   const videos=[...media.values()].filter(x=>!stopped.has(mediaTarget(x.url,x.videoValidated).platform));
