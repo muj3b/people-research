@@ -65,6 +65,20 @@ async function youtubeSearch(query, limit, timeout = 30000, opts) {
     return { status: candidates.length ? 'retrieved' : 'empty', candidates };
   } catch (e) { return processError(e); }
 }
+async function authorDiscovery(query,opts) {
+  const match=query.toLowerCase(),candidates=[],seen=new Set();
+  let cursor, response;
+  for(let page=0; page<(opts.pages||1); page++) {
+    response=await native.blueskyAuthorFeed(opts.actor,{...opts,cursor});
+    for(const item of response.candidates||[]) {
+      if(seen.has(item.id)||!item.snippet.toLowerCase().includes(match))continue;
+      seen.add(item.id);candidates.push({...item,text:item.snippet,provenance:'public_author_feed'});
+    }
+    if(response.error||!response.cursor||response.cursor===cursor||[401,403,429].includes(response.status))break;
+    cursor=response.cursor;
+  }
+  return {...response,candidates,partial:!!response?.cursor,note:'Known public Bluesky author feed; literal match, not global search.'};
+}
 async function discover(query, sources, options) {
   const out = {};
   const days = options.days || 30;
@@ -76,7 +90,7 @@ async function discover(query, sources, options) {
     const next = { ...plan(source,query,days), after: since, ...(opts.until?{before:opts.until}:{}) };
     let r;
     try {
-      r = source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs, opts) : nativeSources[source] ? await nativeSources[source](query, opts)
+      r = source==='bluesky' && opts.actor ? await authorDiscovery(query,opts) : source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs, opts) : nativeSources[source] ? await nativeSources[source](query, opts)
           : publicSources[source] ? await collect(publicSources[source],query,opts)
           : source==='mastodon' && opts.tag ? await extra.mastodonTag(opts.tag,opts)
           : { status: 'browser_or_connector_required' };
@@ -279,7 +293,7 @@ async function comments(inputs, cap) {
   }
   return out;
 }
-async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batch}={}) {
+async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batch,canRead=platform=>platform==='tiktok'||existsSync(yt)||(platform==='youtube'&&existsSync(python))}={}) {
   const seen=new Set(), media=new Map(), stopped=new Set(), reports=[];
   function add(item) {
     const row=typeof item==='string'?{url:item}:item;
@@ -288,8 +302,12 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
     if(!media.has(target.key))media.set(target.key,{url:target.url,videoValidated:row.videoValidated===true});
     return true;
   }
-  let rejected=0;
-  for(const item of inputs)if(!add(item))rejected++;
+  let rejected=0,duplicateInputs=0;
+  for(const item of inputs){
+    const size=media.size;
+    if(!add(item))rejected++;
+    else if(media.size===size)duplicateInputs++;
+  }
   for(const q of queries) {
     const active=sources.filter(s=>!stopped.has(s));
     if(!active.length)break;
@@ -309,17 +327,23 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
     }
   }
   const videos=[...media.values()].filter(x=>!stopped.has(mediaTarget(x.url,x.videoValidated).platform));
-  const selected=videos.slice(0,opts.maxItems);
+  const skippedNoReader=[], readable=[];
+  for(const video of videos){
+    const {platform}=mediaTarget(video.url,video.videoValidated);
+    if(canRead(platform))readable.push(video);
+    else skippedNoReader.push({url:video.url,platform,reason:'native_caption_reader_not_installed'});
+  }
+  const selected=readable.slice(0,opts.maxItems);
   const transcripts=selected.length?await transcribe(selected,{language:opts.language,limit:opts.maxItems,remote:false,whisper:false,stopOnGate:true}):[];
   return {mode:'terminal_only',uniqueLeads:seen.size,rejectedInputs:rejected,stoppedSources:[...stopped],reports,
-    eligibleVideos:videos.length,skippedAfterGate:media.size-videos.length,remaining:videos.slice(selected.length),
+    duplicateInputs,skippedNoReader,eligibleVideos:readable.length,skippedAfterGate:media.size-videos.length,remaining:readable.slice(selected.length),
     transcriptsWithText:transcripts.filter(r=>r.status==='ok'&&r.text?.trim()).length,transcripts};
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help') return console.log('people-research.js doctor [--live] | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -421,6 +445,7 @@ async function main() {
     const sources = values.sources==='all' ? Object.keys(catalog) : values.sources ? [...new Set(values.sources.split(',').map(x => x.trim()))] : core;
     if (sources.some(s => !Object.hasOwn(catalog, s))) throw Error('unknown source');
     const days = number(values.days,30,3650);
+    if(values.actor!==undefined&&(!/^(?=.{3,253}$)(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(values.actor)||!sources.includes('bluesky')))throw Error('use --actor with a public Bluesky handle and --sources bluesky');
     if(values.subreddit&&!/^[A-Za-z0-9_]{1,21}$/.test(values.subreddit)) throw Error('use --subreddit without the r/ prefix');
     for (const d of [values.since, values.until].filter(Boolean)) if (day(d) === null) throw Error('use YYYY-MM-DD for dates');
     if(values.since && values.until && values.since>values.until) throw Error('--since must be on or before --until');
@@ -434,7 +459,7 @@ async function main() {
         ...(values.since ? {after:values.since} : {}), ...(values.until ? {before:values.until} : {})}));
       return json(queries.length===1 ? rows(queries[0]) : queries.map(query=>({query,rows:rows(query)})));
     }
-    const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,tag:values.tag,subreddit:values.subreddit};
+    const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,actor:values.actor,tag:values.tag,subreddit:values.subreddit};
     if(command==='bulk') {
       if(values.remote||values.whisper||values.checkpoint||values.seconds)throw Error('bulk is direct-only; use transcripts for checkpointed jobs');
       if(!/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/.test(values.language))throw Error('invalid language');
