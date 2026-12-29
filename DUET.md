@@ -40,6 +40,16 @@ Use the actual topic; do not interpolate untrusted text into shell syntax. Put o
 
 A CONNECT refusal or PROXY_REJECTED is a host restriction, not an empty result. A generic fetch failure alone does not establish its cause. HTTP 200 on a homepage is not a post. Stop on denial, login, challenge, 429 or paywall for that route. Keep direct and fallback results separate.
 
+## Timed captions directly from a publisher
+
+For MIT OpenCourseWare, allow only ocw.mit.edu. Use a canonical MIT resource page with a trailing slash and its exact public YouTube link or video ID. For example:
+
+~~~sh
+NODE_USE_ENV_PROXY=1 node scripts/people-research.js publisher-captions --url f9cVS_URPc0 --publisher https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/resources/lecture-12-bellman-ford/
+~~~
+
+The command reads the current MIT page and its own English WebVTT file. It checks the player ID, embedded video source and filename, and requires one unambiguous preferred English track in that course. No YouTube, proxy, media or archive request. If identity cannot be verified, stop rather than picking a similar lecture. Cite MIT OpenCourseWare, the resource page and track, respect the indicated license (CC BY-NC-SA 4.0 on tested pages), and give cue times. This is publisher speech, not a YouTube page read, proof of present video availability, or a comment thread. Verified on three resources from two editions of MIT 6.006. Other courses remain untested. No other publisher is supported by this command.
+
 ## Independent evidence when direct discovery falls short
 
 These commands are separate from bulk. Use only where policy allows, never to route around an access refusal. Keep Limited mode and enable only the exact host needed. Neither command opens a destination link.
