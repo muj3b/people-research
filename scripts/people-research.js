@@ -284,7 +284,42 @@ async function slides(url) {
   if (String(p.id) !== id || !imageList.length || imageList.some((x,i) => x.index !== i) || imageList.length !== p.expectedSlideCount) return { status: 'browser_required', note: 'Could not confirm complete native order.' };
   return { status: 'ordered_image_links', url, slides: imageList, note: 'Open each image to read it. The links alone are not slide evidence.' };
 }
-async function posts(inputs, limit) {
+// Read only fixed public API hosts. Never forward input query strings or fragments.
+function postReader(host,path,opts) {
+  const same=(url)=>{try{const x=new URL(url);return x.protocol==='https:'&&x.hostname===host&&x.pathname.replace(/\/$/,'')===path;}catch{return false}};
+  const build=(route,url,decode)=>({route,id:path,get:async()=>{
+    const r=await extra.request(url,opts);
+    if(!r.ok)return r;
+    const entry=decode(r.data);
+    if(!entry||typeof entry.text!=='string'||!entry.text.trim())return {status:r.status,error:'unverified_or_empty_public_post'};
+    return {status:r.status,evidence:{...entry,url:'https://'+host+path,provenance:route}};
+  }});
+  let m;
+  if(host==='dev.to'&&/^\/[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(path))return build('devto_public','https://dev.to/api/articles'+path,x=>same(x.url)&&{title:x.title,text:x.body_markdown||extra.text(x.body_html),author:x.user?.username,date:x.published_at});
+  if(host==='mastodon.social'&&(m=path.match(/^\/@[a-z0-9_]+\/(\d+)$/i)))return build('mastodon_public','https://mastodon.social/api/v1/statuses/'+m[1],x=>x.visibility==='public'&&!x.reblog&&same(x.url)&&{text:extra.text(x.content),author:x.account?.acct,date:x.created_at});
+  if(host==='lemmy.world'&&(m=path.match(/^\/post\/(\d+)$/)))return build('lemmy_public','https://lemmy.world/api/v3/post?id='+m[1],x=>{
+    const p=x.post_view?.post;
+    return p&&String(p.id)===m[1]&&!p.deleted&&!p.removed&&{title:p.name,text:p.body,date:p.published,author:x.post_view.creator?.name};
+  });
+  if(host==='github.com'&&(m=path.match(/^\/([\w-]+)\/([\w.-]+)\/(issues|pull)\/(\d+)$/)))return build('github_public','https://api.github.com/repos/'+m[1]+'/'+m[2]+'/issues/'+m[4],x=>same(x.html_url)&&{title:x.title,text:x.body,date:x.created_at,author:x.user?.login});
+  if(host==='bsky.app'&&(m=path.match(/^\/profile\/([\w.-]+|did:plc:[a-z0-9]+)\/post\/([a-z0-9]+)$/i)))return {
+    route:'bluesky_public',id:path,get:async()=>{
+      const api='https://public.api.bsky.app/xrpc/';
+      const profile=await extra.request(api+'app.bsky.actor.getProfile?actor='+encodeURIComponent(m[1]),opts);
+      if(!profile.ok)return profile;
+      const {handle,did}=profile.data;
+      if(!/^did:(plc|web):[\w.:%-]+$/.test(did)||![handle,did].includes(m[1]))return {error:'author_mismatch'};
+      const uri='at://'+did+'/app.bsky.feed.post/'+m[2];
+      const r=await extra.request(api+'app.bsky.feed.getPosts?uris='+encodeURIComponent(uri),opts);
+      if(!r.ok)return r;
+      const post=r.data.posts?.find(p=>p.uri===uri&&p.author?.did===did);
+      if(!post?.record?.text?.trim())return {status:r.status,error:'unverified_or_empty_public_post'};
+      return {status:r.status,evidence:{text:post.record.text,author:handle,date:post.record.createdAt,url:'https://bsky.app'+path,provenance:'bluesky_public'}};
+    }
+  };
+  return null;
+}
+async function posts(inputs, limit, opts=cfg) {
   const out = [], seen = new Map(), limited = new Set();
   for (let i = 0; i < inputs.length; i++) {
     const raw = typeof inputs[i] === 'string' ? inputs[i] : inputs[i]?.url;
@@ -293,7 +328,9 @@ async function posts(inputs, limit) {
     if (u.protocol !== 'https:' || u.port || u.username || u.password) { out.push({ status: 'rejected', index: i }); continue; }
     const host = u.hostname.replace(/^www\./, '');
     let id, route, get;
-    if (['x.com','twitter.com'].includes(host) && (id = u.pathname.match(/^\/\w+\/status\/(\d{1,25})\/?$/)?.[1])) {
+    const reader=postReader(host,u.pathname.replace(/\/$/,''),opts);
+    if(reader)({id,route,get}=reader);
+    else if (['x.com','twitter.com'].includes(host) && (id = u.pathname.match(/^\/\w+\/status\/(\d{1,25})\/?$/)?.[1])) {
       route = 'x_public_mirror'; get = () => extra.fxStatus(id, cfg);
     } else if (host === 'news.ycombinator.com' && u.pathname === '/item' && /^\d{1,12}$/.test(u.searchParams.get('id') || '')) {
       id = u.searchParams.get('id'); route = 'hackernews_native';
@@ -303,10 +340,11 @@ async function posts(inputs, limit) {
     if (seen.has(key)) { const j = seen.get(key); out.push({ ...out[j], index: i, duplicateOf: j }); continue; }
     if (seen.size >= limit || limited.has(route)) { out.push({ status: 'deferred', index: i, route }); continue; }
     seen.set(key, i);
-    const r = await get();
-    if (r.status === 429) limited.add(route);
+    let r;
+    try{r=await get()}catch{r={error:'public_post_unavailable'}}
+    if ([401,403,429].includes(r.status)||r.retrievalStatus==='blocked'||r.backoffSeconds)limited.add(route);
     const evidence = r.evidence || r.items?.[0] || r.candidates?.[0];
-    out.push({ index: i, route, id, status: evidence ? 'retrieved' : 'unavailable', http: r.status, error: r.error, evidence });
+    out.push({ index: i, route, id, status: evidence ? 'retrieved' : r.status===429?'rate_limited':limited.has(route)?'blocked':'unavailable', http: r.status, error: r.error, evidence });
   }
   return out;
 }
@@ -556,5 +594,5 @@ async function main() {
   if (command === 'hn-comments' && /^\d{1,12}$/.test(values.id || '')) return json(await native.hnCommentTree(values.id, { ...cfg, includeComments: true, max: number(values.limit, 20, 50) }));
   throw Error('unknown command or missing arguments; see --help');
 }
-module.exports = { batch, discover, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
+module.exports = { batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
