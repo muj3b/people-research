@@ -501,11 +501,77 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
     duplicateInputs,skippedNoReader,eligibleVideos:readable.length,skippedAfterGate:media.size-videos.length,remaining:readable.slice(selected.length),
     transcriptsWithText:transcripts.filter(r=>r.status==='ok'&&r.text?.trim()).length,transcripts};
 }
+// Explicit public-topic search only. No accounts, paid fill, stored cursors or destination fetches.
+const indexes={x:'x/search_posts',facebook:'facebook/search_posts',tiktok:'tiktok/search_top',telegram:'telegram/search_channels'};
+function indexLink(source,raw){
+  let u;try{u=new URL(raw)}catch{return null}
+  if(u.protocol!=='https:'||u.port||u.username||u.password)return null;
+  const h=u.hostname.replace(/^www\./,''),p=u.pathname.replace(/\/$/,'');
+  if(source==='x'&&['x.com','twitter.com'].includes(h)&&/^\/[a-z0-9_]{1,25}\/status\/\d{1,25}$/i.test(p))return 'https://x.com'+p;
+
+  if(source==='facebook'&&h==='facebook.com'&&/^\/(?:[\w.-]+\/(?:posts|videos)\/(?:[\w%-]+\/)?[\w-]+|reel\/\d+)$/i.test(p))return 'https://www.facebook.com'+p;
+  if(source==='tiktok'&&h==='tiktok.com'&&/^\/@[\w][\w.]{0,23}$/.test(p))return 'https://www.tiktok.com'+p;
+  if(source==='tiktok'&&h==='tiktok.com'&&/^\/@[\w.]+\/(?:video|photo)\/\d{15,22}$/.test(p))return 'https://www.tiktok.com'+p;
+  if(source==='telegram'&&h==='t.me'&&/^\/[a-z][a-z0-9_]{4,31}$/i.test(p)&&!/^\/(joinchat|share|proxy|login|addstickers|socks|boost|invoice)$/i.test(p))return 'https://t.me'+p;
+  return null;
+}
+async function indexSearch(query,sources,cfg={}){
+  if(!query?.trim()||query.length>200||/[\r\n@]|:\/\//.test(query)||!sources.length||sources.some(s=>!Object.hasOwn(indexes,s)))throw Error('use a public topic and supported index sources');
+  const reports=[],limit=Math.min(50,cfg.limit||10);
+  let stopped=false;
+  for(const source of new Set(sources)){
+    if(stopped){reports.push({source,status:'deferred',leads:[]});continue;}
+    const params=new URLSearchParams({query,limit:String(limit),fill:'false'});
+    const r=await extra.request('https://socialtap.dev/v1/'+indexes[source]+'?'+params,cfg);
+    if(!r.ok||r.data?.error||!Array.isArray(r.data?.data)){
+      stopped=true;
+      reports.push({source,status:r.ok?'invalid_response':r.retrievalStatus||'unavailable',http:r.status,error:r.error||'unexpected_index_response',leads:[]});continue;
+    }
+    const urls=new Set();
+    for(const item of r.data.data){
+      if(item?.platform!==source||item.details!=null)continue;
+      const url=indexLink(source,item.url)||indexLink(source,item.matched_url);
+      if(url)urls.add(url);
+      if(urls.size>=limit)break;
+    }
+    reports.push({source,status:urls.size?'leads_only':'no_verified_links',rows:r.data.data.length,partial:true,
+      leads:[...urls].map(url=>({url,kind:source==='telegram'?'channel':source==='tiktok'&&!/\/(video|photo)\//.test(url)?'profile':'post',verifiedOriginal:false}))});
+  }
+  return {provider:'socialtap_public_web_index',verifiedOriginals:0,reports};
+}
+// Literal matching stays inside the terminal. Only offsets and page sizes leave it.
+async function archiveScan(query,{offset=0,pages=1,limit=5,...opts}={}){
+  const term=query?.trim().toLowerCase();
+  if(!term||term.length>200||/[\r\n]/.test(term)||![offset,pages,limit].every(Number.isSafeInteger)||offset<0||offset>2000000||pages<1||pages>10||limit<1||limit>25)throw Error('invalid archive scan');
+  const out={dataset:'common-pile/youtube',partial:true,offset,nextOffset:offset,scanned:0,eligible:0,skipped:0,viewerRows:null,verifiedOriginals:0,matches:[],stop:'page_limit'};
+  const seen=new Set();
+  for(let i=0;i<pages;i++){
+    const url='https://datasets-server.huggingface.co/rows?dataset=common-pile%2Fyoutube&config=default&split=train&length=25&offset='+out.nextOffset;
+    const r=await extra.request(url,opts);
+    if(!r.ok){out.stop=r.retrievalStatus||'error';out.http=r.status;out.error=r.error;break;}
+    const {rows,num_rows_total:total}=r.data||{};
+    if(!Array.isArray(rows)||rows.length>25||!Number.isSafeInteger(total)||total<0||(!rows.length&&out.nextOffset<total)){out.stop='invalid_response';break;}
+    out.viewerRows=total;
+    for(const entry of rows){
+      if(entry?.row_idx!==out.nextOffset||out.nextOffset>=total){out.stop='invalid_offset';return out;}
+      out.scanned++;out.nextOffset++;
+      const a=entry.row,m=a?.metadata;
+      if(!Array.isArray(entry.truncated_cells)||entry.truncated_cells.length||typeof a?.text!=='string'||!a.text.trim()||typeof a.id!=='string'||!/^[-\w]{11}$/.test(a.id)||m?.license!=='Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/'||m.url!=='https://www.youtube.com/watch?v='+a.id||seen.has(a.id)){out.skipped++;continue;}
+      seen.add(a.id);out.eligible++;
+      const mentions=a.text.toLowerCase().split(term).length-1;
+      if(mentions)out.matches.push({id:a.id,url:m.url,license:m.license,channelId:a.channel_id??null,creatorName:null,title:a.title,published:a.published_time,cataloged:a.cataloged_time,mentions,provenance:'archived_plain_text',timed:false,verifiedOriginal:false,text:a.text});
+      if(out.matches.length===limit){out.stop='match_limit';return out;}
+    }
+    if(out.nextOffset>=total){out.stop='viewer_end';break;}
+  }
+  return out;
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | discover --sources telegram|youtube --channel NAME_OR_ID [--query TERM] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | archive --query TERM [--pages 4 --offset 0] | web-index --query PUBLIC_TOPIC --sources x,facebook,tiktok,telegram | discover --sources telegram|youtube --channel NAME_OR_ID [--query TERM] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, channel:{type:'string'}, creator:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    offset:{type:'string'}, 'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, channel:{type:'string'}, creator:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -518,6 +584,12 @@ async function main() {
     return json(feeds.feedSample(await read(values.file),values.sources,settings));
   }
   if(values.personalized)throw Error('--personalized is only for feed-plan or feed-sample');
+  if(command==='archive'||command==='web-index'){
+    const allowed=['language','model','query','limit',...(command==='archive'?['offset','pages']:['sources'])];
+    if(values.query?.length!==1||Object.keys(values).some(k=>!allowed.includes(k)))throw Error('use one public topic and supported options only');
+    if(command==='web-index')return json(await indexSearch(values.query[0],(values.sources||'').split(',').map(x=>x.trim()),{...cfg,limit:number(values.limit,5,25)}));
+    return json(await archiveScan(values.query[0],{...cfg,offset:Number(values.offset??0),pages:number(values.pages,1,10),limit:number(values.limit,5,25)}));
+  }
   if(command==='import-tiktok-photo'){
     if(Object.keys(values).some(k=>!['photo-export','language','model'].includes(k)))throw Error('use only --photo-export for this local import');
     const receipt=photoImports.photoLeads(await photoImports.readPages(values['photo-export']));
@@ -664,5 +736,5 @@ async function main() {
   if (command === 'hn-comments' && /^\d{1,12}$/.test(values.id || '')) return json(await native.hnCommentTree(values.id, { ...cfg, includeComments: true, max: number(values.limit, 20, 50) }));
   throw Error('unknown command or missing arguments; see --help');
 }
-module.exports = { batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
+module.exports = { archiveScan, indexSearch, batch, discover, posts, slides, comments, bulk, tiktokCaption, creatorDiscovery, dailyCaptions };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
