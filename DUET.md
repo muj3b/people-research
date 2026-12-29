@@ -9,7 +9,7 @@ Open **Settings > Account > Network access** in Duet. Keep **Limited**. This acc
 - YouTube: www.youtube.com. TikTok: www.tiktok.com and, only for a real public speech track, the exact subtitle hostname shown by the collector (for example v16m-webapp.tiktokcdn-us.com). Never copy a signed track URL into chat or logs.
 - Public pages: www.instagram.com, www.facebook.com, x.com, www.threads.com, www.linkedin.com, www.pinterest.com, www.snapchat.com. A reachable page is not proof of search, comments or media access.
 - Feeds and search: public.api.bsky.app, hn.algolia.com, hacker-news.firebaseio.com, api.stackexchange.com, api.github.com, dev.to, mastodon.social, lemmy.world, api.dailymotion.com, t.me. Choose only relevant hosts. For a specific Discourse forum use its verified host.
-- If saving a domain fails, check the saved list. Do not claim it was added. In the December 2026 test the UI rejected www.reddit.com and stackoverflow.com. Do not substitute another hostname to evade policy. Reddit [retired RSS on November 13, 2026](https://support.reddithelp.com/hc/en-us/articles/55472297340308-Changelog-November-10-2026). Skip approval_required rows. Do not try alternative hosts, indexes or mirrors. Reddit requires [approval for automated activity](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) and [registered OAuth for its API](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
+- If saving a domain fails, check the saved list. Do not claim it was added. In the December 2026 test the UI rejected www.reddit.com and stackoverflow.com. Do not substitute another hostname to evade policy. Reddit [retired RSS on November 13, 2026](https://support.reddithelp.com/hc/en-us/articles/55472297340308-Changelog-November-10-2026). Skip approval_required rows. The standalone legacy reddit-arctic.py and arcticSearch utilities are not part of the Duet workflow; do not invoke them. Do not try alternative hosts, indexes or mirrors. Reddit requires [approval for automated activity](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) and [registered OAuth for its API](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki).
 
 ## Run a real batch
 
@@ -54,6 +54,8 @@ NODE_USE_ENV_PROXY=1 node scripts/people-research.js youtube-archive --query 'pu
 ~~~
 
 Use up to 25 distinct links or IDs per request (repeat --url or use --file with one per line). Check status first. notInViewer is not evidence a video lacks captions. Excluded rows failed validation or were duplicates. A refused or incomplete response is not a negative lookup.
+
+Text search can time out even for a term that previously succeeded. Allow up to 60 seconds. On request_timeout or other upstream errors, report unavailable, not zero matches; do not automatically retry.
 
 Topic mode searches the text column across the accessible viewer using /filter, not the unreliable /search endpoint. Use a case-sensitive literal substring, 2-100 characters, starting with a letter or digit; spaces, hyphens and dots are also allowed after that. Limit 1-25. Continue with --offset only if nextOffset is non-null. viewerMatches counts server matches, not transcripts read. mentions counts exact non-overlapping occurrences. Check context. Use the bounded scan below instead if you cannot share the query.
 
