@@ -600,14 +600,15 @@ async function youtubeArchive(inputs,query,{limit=5,offset=0,...opts}={}){
   const seen=new Set();
   for(const entry of rows){
     const a=entry?.row,m=a?.metadata;
-    if(typeof a?.id!=='string'||!/^[-\w]{11}$/.test(a.id)||seen.has(a.id)||ids.length&&!ids.includes(a.id))return {...out,matches:[],status:'invalid_response'};
+    if(typeof a?.id!=='string'||!/^[-\w]{11}$/.test(a.id)||ids.length&&!ids.includes(a.id))return {...out,matches:[],status:'invalid_response'};
+    if(seen.has(a.id)){out.excluded.push({id:a.id,reason:'duplicate'});continue;}
     seen.add(a.id);
     const reason=!Array.isArray(entry.truncated_cells)||entry.truncated_cells.length?'truncated_or_unknown':
       typeof a.text!=='string'||!a.text.trim()?'empty_text':
       m?.license!=='Creative Commons - Attribution - https://creativecommons.org/licenses/by/4.0/'?'license':
       m.url!=='https://www.youtube.com/watch?v='+a.id?'source_mismatch':term&&!a.text.includes(term)?'term_mismatch':null;
     if(reason){out.excluded.push({id:a.id,reason});continue;}
-    out.matches.push({id:a.id,url:m.url,license:m.license,channelId:a.channel_id??null,creatorName:null,title:a.title,published:a.published_time,cataloged:a.cataloged_time,provenance:'archived_plain_text',timed:false,verifiedOriginal:false,text:a.text});
+    out.matches.push({mentions:term?a.text.split(term).length-1:null,id:a.id,url:m.url,license:m.license,channelId:a.channel_id??null,creatorName:null,title:a.title,published:a.published_time,cataloged:a.cataloged_time,provenance:'archived_plain_text',timed:false,verifiedOriginal:false,text:a.text});
   }
   if(ids.length){out.notInViewer=ids.filter(id=>!seen.has(id));out.matches.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));}
   else out.nextOffset=offset+rows.length<total?offset+rows.length:null;
