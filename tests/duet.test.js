@@ -88,3 +88,40 @@ test('Deep plans preserve both bounds on every route and reject impossible dates
   assert(deep('--since','2026-01-01','--until','2026-01-15').routes.every(r=>r.after==='2026-01-01'));
   assert.throws(()=>deep('--until','2026-02-30'));
 });
+
+const {bulk,tiktokCaption}=require('../scripts/people-research');
+const {publicSources}=require('../scripts/public-sources');
+test('TikTok ISO language and blocked track host without URLs',async()=>{
+  const ok=await tiktokCaption({},'en',async()=>({transcript:'speech',language:'eng-US',segments:[]}));
+  assert.equal(ok.status,'ok');
+  const r=await tiktokCaption({},'en',async()=>({tracksTried:[{status:403,host:'caption.example',url:'private'}]}));
+  assert.equal(r.status,'blocked');assert.equal(r.captionHost,'caption.example');assert(!JSON.stringify(r).includes('private'));
+});
+test('Bulk dedupes before caps and skips missing readers and gated sources',async()=>{
+  const a='https://www.youtube.com/watch?v=_4QxDOCagxg',b='https://www.youtube.com/watch?v=P3bYCYSIBGA';
+  const r=await bulk(['a','b'],['dailymotion','youtube'],['https://www.dailymotion.com/video/x6ev32z',a,a,b,'invalid'],{maxItems:1,language:'en'}, {
+    search:async(q,sources)=>{if(q==='b')assert.deepEqual(sources,['youtube']);return q==='a'?{dailymotion:{coverage:'blocked'}}:{};},
+    canRead:p=>p==='youtube',transcribe:async(items,opts)=>{assert.equal(items.length,1);assert.equal(opts.remote,false);return [{status:'ok',text:'one'}];}
+  });
+  assert.equal(r.skippedAfterGate,1);assert.equal(r.rejectedInputs,1);assert.equal(r.duplicateInputs,1);
+  assert.equal(r.remaining.length,1);assert.equal(r.transcriptsWithText,1);
+  const skip=await bulk([],[],[a],{maxItems:1},{canRead:()=>false});assert.equal(skip.skippedNoReader.length,1);
+});
+test('Dailymotion ranks by relevance and rejects malformed IDs',async()=>{
+  const r=await publicSources.dailymotion('libraries',{limit:3,fetchImpl:async url=>{
+    assert.equal(new URL(url).searchParams.get('sort'),'relevance');
+    return Response.json({list:[{id:'x6ev32z',title:'Libraries'},{id:'bad/id',title:'bad'}],has_more:true});
+  }});
+  assert.equal(r.candidates.length,1);assert.equal(r.cursor,2);assert.equal(r.candidates[0].text,'');
+});
+test('GitHub 422 splits issue/PR queries, 403 stops immediately',async()=>{
+  for(const code of [422,403]){
+    const seen=[];
+    await publicSources.github('libraries',{since:'2026-01-01',limit:3,minDelayMs:0,fetchImpl:async url=>{
+      seen.push(new URL(url).searchParams.get('q'));
+      return seen.length===1?new Response('refused',{status:code}):Response.json({items:[],total_count:0});
+    }});
+    assert.equal(seen.length,code===422?3:1);
+    if(code===422){assert.match(seen[1],/is:issue/);assert.match(seen[2],/is:pull-request/);}
+  }
+});
