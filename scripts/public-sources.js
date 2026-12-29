@@ -8,6 +8,17 @@ function result(r, rows, cursor=null, note) {
 async function github(query,cfg) {
   const p = new URLSearchParams({q:`${query} created:${cfg.until ? cfg.since+".."+cfg.until : ">="+cfg.since}`,sort:'updated',order:'desc',per_page:String(cfg.limit),page:String(cfg.page||1)});
   const r = await extra.request('https://api.github.com/search/issues?'+p,cfg);
+  // Some managed GitHub clients reject combined issue/PR search with 422.
+  if (r.status===422 && !/\b(?:is|type):(?:issue|pr|pull-request)\b/i.test(query)) {
+    const issues=await github(query+' is:issue',cfg);
+    if (issues.error || issues.backoffSeconds || [401,403,429].includes(issues.status)) return issues;
+    const prs=await github(query+' is:pull-request',cfg);
+    const combined=[...(issues.candidates||[]),...(prs.candidates||[])];
+    const candidates=Array.from(new Map(combined.map(c=>[c.url,c])).values())
+      .sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).slice(0,cfg.limit);
+    return {...prs,candidates,partial:true,cursor:issues.cursor||prs.cursor||null,
+      note:'Separate public issue and pull request samples, not exhaustive. Host-managed transport may apply.'};
+  }
   if (!r.ok) return r;
   if(!Array.isArray(r.data.items)) return { status:r.status,error:'unexpected_github_shape',candidates:[] };
   const rows = r.data.items.filter(x=>/^https:\/\/github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+$/.test(x.html_url||'')).map(x=>({...row('github',x.id,x.html_url,x.created_at,x.title,x.body,x.user?.login),updatedAt:x.updated_at}));
