@@ -171,7 +171,7 @@ async function tiktokCaption(target, language, readVideo=native.tiktokVideo) {
     return {status,error:'caption_track_unavailable',captionHost:track.host,httpStatus:track.status};
   }
   if (x.transcript?.trim() && languageBase(x.language) === languageBase(language)) {
-    return { status: 'ok', text: x.transcript, segments: x.segments, language: x.language, provenance: 'platform_tiktok_vtt' };
+    return { status: 'ok', text: x.transcript, segments: x.segments, language: x.language, visibility:x.metadata?.visibility||'unknown', provenance: 'platform_tiktok_vtt' };
   }
   return { status: x.captionStatus === 'native_vtt' ? 'other_language' : x.retrievalStatus === 'retrieved' ? 'no_captions' : x.retrievalStatus, error: x.error || x.captionStatus };
 }
@@ -205,6 +205,7 @@ async function batch(input, options, deps = defaultDeps) {
       const r = await call();
       t.attempts.push({ route, status: r.status, error: r.error, ...(r.captionHost?{captionHost:r.captionHost,httpStatus:r.httpStatus}:{}) });
       if (r.status === 'ok' && r.text?.trim()) { finish(t, { provenance: route, ...r }); finished = true; break; }
+      if (r.status === 'rejected') { finish(t,r); finished=true; break; }
       if (blocked(r)) {
         if (r.status === 'rate_limited' || options.stopOnGate) deferredPlatforms.set(t.platform,r.status);
         finish(t, r); finished = true; break;
