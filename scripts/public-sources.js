@@ -64,13 +64,15 @@ async function channelFeed(source,channel,query,cfg) {
   const r=await extra.request(url,cfg,'text');if(!r.ok)return r;
   const rows=[],seen=new Set();let postsScanned=0;
   const blocks=r.body.split(/<div\b[^>]*\bdata-post=["']/i).slice(1);
-  for(const block of blocks){
+  for(const block of blocks.reverse()){
     const m=block.match(/^([a-z0-9_]+)\/(\d+)["']/i);
     if(!m||m[1].toLowerCase()!==channel.toLowerCase()||seen.has(m[2]))continue;
     seen.add(m[2]);postsScanned++;
     const html=block.match(/<div\b[^>]*class=["'][^"']*\btgme_widget_message_text\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1];
-    const text=extra.text(html||'');if(!text||!text.toLowerCase().includes(term))continue;
+    const text=extra.text((html||'').replace(/&nbsp;/gi,' '));if(!text||!text.toLowerCase().includes(term))continue;
     const date=block.match(/<time\b[^>]*datetime=["']([^"']+)["']/i)?.[1];
+    const timestamp=Date.parse(date);
+    if(Number.isFinite(timestamp)&&((cfg.since&&timestamp<Date.parse(cfg.since))||(cfg.until&&timestamp>=Date.parse(cfg.until)+86400000)))continue;
     const id=m[1]+'/'+m[2];
     rows.push({...row('telegram',id,'https://t.me/'+id,date,'',text,m[1]),provenance:'public_channel_preview'});
     if(rows.length>=cap)break;
