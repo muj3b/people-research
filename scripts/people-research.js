@@ -593,7 +593,7 @@ async function youtubeArchive(inputs,query,{limit=5,offset=0,...opts}={}){
   const length=ids.length||limit;
   const params=new URLSearchParams({dataset:'common-pile/youtube',config:'default',split:'train',where,length:String(length),offset:String(offset)});
   const out={dataset:'common-pile/youtube',partial:true,verifiedOriginals:0,mode:ids.length?'exact_id':'case_sensitive_substring',matches:[],excluded:[]};
-  const r=await extra.request('https://datasets-server.huggingface.co/filter?'+params,{...opts,timeoutMs:35000});
+  const r=await extra.request('https://datasets-server.huggingface.co/filter?'+params,{...opts,timeoutMs:ids.length?35000:60000});
   if(!r.ok)return {...out,status:r.retrievalStatus||'error',error:r.error,http:r.status};
   const {rows,num_rows_total:total}=r.data||{};
   if(!Array.isArray(rows)||!Number.isSafeInteger(total)||total<0||rows.length!==Math.min(length,Math.max(0,total-offset))||ids.length&&total>length)return {...out,status:'invalid_response'};
