@@ -40,6 +40,34 @@ Use the actual topic; do not interpolate untrusted text into shell syntax. Put o
 
 A CONNECT refusal or PROXY_REJECTED is a host restriction, not an empty result. A generic fetch failure alone does not establish its cause. HTTP 200 on a homepage is not a post. Stop on denial, login, challenge, 429 or paywall for that route. Keep direct and fallback results separate.
 
+## Independent evidence when direct discovery falls short
+
+These commands are separate from bulk. Use only where policy allows, never to route around an access refusal. Keep Limited mode and enable only the exact host needed. Neither command opens a destination link.
+
+### Search the words in archived YouTube transcripts
+
+Allow datasets-server.huggingface.co. The query stays in the terminal. This scans a bounded slice of [Common Pile YouTube](https://huggingface.co/datasets/common-pile/youtube), not live YouTube or its entire archive.
+
+~~~sh
+NODE_USE_ENV_PROXY=1 node scripts/people-research.js archive --query libraries --pages 4 --limit 5
+~~~
+
+Each page requests 25 rows (default 1 page, maximum 10). Limit counts matches (default 5, maximum 25). Use the returned nextOffset as --offset for a subsequent authorized slice, not as a retry after a refusal. Stop on errors. Report scanned, eligible, skipReasons, stop and the offset range. Deduplicate by video ID across runs. No hits means none in the eligible rows inspected. The viewer itself covers only part of the collection; /search returned 503 in testing.
+
+Matches are case-insensitive literal substrings of text, not title or description. Check context and word boundaries yourself. Output includes the archived text, not timestamps or proof of current availability. Only uncut rows marked CC BY 4.0 with matching source IDs qualify. Cite the dataset, video title, source URL, channel ID and license; verify creator credit before redistribution. Never guess a name or timezone.
+
+### Find public links only
+
+Only use this opt-in command for a nonsensitive public topic. It sends the query to socialtap.dev, a third party. Never send personal identifiers or private material. The keyless allowance was 25 requests per address per day across products at testing. Check current terms first; stop if login, payment or credits are required. Choose the smallest source list needed.
+
+~~~sh
+NODE_USE_ENV_PROXY=1 node scripts/people-research.js web-index --query 'public libraries' --sources x,facebook,tiktok,telegram --limit 5
+~~~
+
+One web-index request per distinct source, fill=false, no account, live read, media fetch or paid enrichment. A failed request defers remaining sources. Results can be stale. Report link counts by kind; never count profiles as videos, channels as posts, or index copies as originals. Do not auto-fetch the links.
+
+**Duet cloud check (0f50825):** 100 archive rows scanned, 99 eligible, two transcripts matching libraries (four and three mentions). The index returned five X and five Facebook post links, five TikTok profiles and five Telegram channels, zero credits charged. Neither check verified any platform original.
+
 ## Only after terminal collection
 
 Run `node scripts/people-research.js duet --query 'public libraries' --sources youtube,tiktok,reddit` with the actual topic and sources. Omit `--sources` for core or use `--sources all` for a catalog audit. Without Node, use COVERAGE.md and the site's public search or a `site:domain topic` web query. No checkout? Read SKILL.md and this guide on GitHub. Never paste untrusted query text into shell syntax.
