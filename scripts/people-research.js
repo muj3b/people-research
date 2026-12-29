@@ -65,11 +65,42 @@ async function youtubeSearch(query, limit, timeout = 30000, opts) {
     return { status: candidates.length ? 'retrieved' : 'empty', candidates };
   } catch (e) { return processError(e); }
 }
+async function creatorDiscovery(handle,cfg={}) {
+  if(!/^[a-z0-9_][a-z0-9_.]{0,23}$/i.test(handle))throw Error('invalid_creator');
+  const r=await extra.request('https://www.tiktok.com/embed/@'+handle,cfg,'text');
+  if(!r.ok)return r;
+  if(r.body.length>4000000)return {error:'creator_response_too_large',candidates:[]};
+  const found=new Map();let lists=0,scanned=0;
+  for(const [,attrs,body] of r.body.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    if(!/\b(?:id=["']__FRONTITY_CONNECT_STATE__["']|type=["']application\/json["'])/i.test(attrs))continue;
+    let data;try{data=JSON.parse(body)}catch{continue}
+    const stack=[data];let budget=20000;
+    while(stack.length&&budget-->0){
+      const obj=stack.pop();if(!obj||typeof obj!=='object')continue;
+      for(const [key,value] of Object.entries(obj)){
+        if(key!=='videoList'||!Array.isArray(value)){if(value&&typeof value==='object')stack.push(value);continue;}
+        lists++;
+        for(const v of value){
+          scanned++;
+          if(!v||v.privateItem!==false||typeof v.id!=='string'||!/^\d{15,22}$/.test(v.id)||
+             typeof v.authorUniqueId!=='string'||v.authorUniqueId.toLowerCase()!==handle.toLowerCase())continue;
+          const title=typeof v.desc==='string'?v.desc.slice(0,500):'';
+          found.set(v.id,{source:'tiktok',id:v.id,author:v.authorUniqueId,title,date:null,mediaKind:'video',
+            url:'https://www.tiktok.com/@'+v.authorUniqueId+'/video/'+v.id,provenance:'public_creator_embed'});
+        }
+      }
+    }
+  }
+  return {status:r.status,candidates:[...found.values()].slice(0,cfg.limit||12),postsScanned:scanned,partial:true,
+    error:!lists?'creator_video_list_missing':scanned&&!found.size?'no_verified_public_creator_items':undefined,
+    note:'One creator embed sample only. Dates unknown until the individual video is verified.'};
+}
 async function authorDiscovery(query,opts) {
   const match=query.toLowerCase(),candidates=[],seen=new Set();
-  let cursor, response;
+  let cursor, response, postsScanned=0;
   for(let page=0; page<(opts.pages||1); page++) {
     response=await native.blueskyAuthorFeed(opts.actor,{...opts,cursor});
+    postsScanned+=(response.candidates||[]).length;
     for(const item of response.candidates||[]) {
       if(seen.has(item.id)||!item.snippet.toLowerCase().includes(match))continue;
       seen.add(item.id);candidates.push({...item,text:item.snippet,provenance:'public_author_feed'});
@@ -77,7 +108,7 @@ async function authorDiscovery(query,opts) {
     if(response.error||!response.cursor||response.cursor===cursor||[401,403,429].includes(response.status))break;
     cursor=response.cursor;
   }
-  return {...response,candidates,partial:!!response?.cursor,note:'Known public Bluesky author feed; literal match, not global search.'};
+  return {...response,candidates,postsScanned,partial:!!response?.cursor,note:'Known public Bluesky author feed; literal match, not global search.'};
 }
 async function discover(query, sources, options) {
   const out = {};
@@ -90,7 +121,7 @@ async function discover(query, sources, options) {
     const next = { ...plan(source,query,days), after: since, ...(opts.until?{before:opts.until}:{}) };
     let r;
     try {
-      r = source==='bluesky' && opts.actor ? await authorDiscovery(query,opts) : source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs, opts) : nativeSources[source] ? await nativeSources[source](query, opts)
+      r = source==='tiktok' && opts.creator ? await creatorDiscovery(opts.creator,opts) : source==='bluesky' && opts.actor ? await authorDiscovery(query,opts) : source === 'youtube' ? await youtubeSearch(query, opts.limit, opts.timeoutMs, opts) : nativeSources[source] ? await nativeSources[source](query, opts)
           : publicSources[source] ? await collect(publicSources[source],query,opts)
           : source==='mastodon' && opts.tag ? await extra.mastodonTag(opts.tag,opts)
           : { status: 'browser_or_connector_required' };
@@ -323,7 +354,7 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
         leads.push({url:c.url,title:c.title,date:c.date,dateStatus:c.dateStatus});
         if(!stopped.has(source)&&['youtube','tiktok','dailymotion','vimeo','twitch','rumble','soundcloud'].includes(source))add({url:c.url});
       }
-      reports.push({query:q,source,coverage:r.coverage,error:r.error||r.errors?.at(-1)?.error,leads});
+      reports.push({query:q,source,postsScanned:r.postsScanned,coverage:r.coverage,error:r.error||r.errors?.at(-1)?.error,leads});
     }
   }
   const videos=[...media.values()].filter(x=>!stopped.has(mediaTarget(x.url,x.videoValidated).platform));
@@ -341,9 +372,9 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
+  if (!command || command === '--help') return console.log('people-research.js doctor [--live] | bulk --creator HANDLE --sources tiktok | bulk --query TOPIC [--file videos.txt] [--maxItems 25] | discover --query TOPIC [--query VARIANT] [--sources all|youtube,tiktok,...] | trends --query TOPIC [--url TIKTOK_URL] [--since YYYY-MM-DD --until YYYY-MM-DD] [--sort newest|likes|views] | duet --query TOPIC [--sources all|youtube,tiktok,...] | browser-plan --query TOPIC | deep-plan --query TOPIC | deep-sample --file observations.jsonl | feed-plan --personalized --sources tiktok | feed-sample --personalized --sources tiktok --file feed.jsonl | quote-check | curve | calendar | session | costs | markets --symbol FUTURES:ESH2027 | research --file EVIDENCE.jsonl | audit --file EVIDENCE.jsonl | coverage [--live] | dashboard --file DESK.json | update [--apply] | recover --query TOPIC | transcripts --url URL [--file URLS.jsonl] [--remote] [--whisper] | posts --file URLS.txt | comments --file URLS.txt | import-tiktok-photo --photo-export PAGE.json [--photo-export PAGE2.json] | slides --url TIKTOK_PHOTO_URL | hn-comments --id ID');
   const { values } = parseArgs({ args, options: {
-    'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
+    'photo-export': { type: 'string', multiple: true }, personalized: { type: 'boolean' }, live: { type: 'boolean' }, query: { type: 'string', multiple:true }, sources: { type: 'string' }, pages: { type: 'string' }, limit: { type: 'string' }, sort: { type: 'string' }, entity:{type:'string'}, targetPosts:{type:'string'}, at:{type:'string'}, asOf:{type:'string'}, venue:{type:'string'}, schedule:{type:'string'}, maxAge:{type:'string'}, maxSkew:{type:'string'}, toleranceBps:{type:'string'}, since: { type: 'string' }, until: { type: 'string' }, days:{type:'string'}, tag:{type:'string'}, actor:{type:'string'}, creator:{type:'string'}, subreddit:{type:'string'}, symbol:{type:'string',multiple:true},
     url: { type: 'string', multiple: true }, file: { type: 'string' }, language: { type: 'string', default: 'en' }, model: { type: 'string', default: 'base' },
     whisper: { type: 'boolean' }, remote: { type: 'boolean' }, id: { type: 'string' }, apply:{type:'boolean'}, offline:{type:'boolean'}, localOnly:{type:'boolean'}, expiry:{type:'string'}, format:{type:'string'}, before:{type:'string'}, checkpoint:{type:'string'}, seconds:{type:'string'}, maxItems:{type:'string'}, dir:{type:'string'}
   } });
@@ -441,6 +472,10 @@ async function main() {
   }
   if (command === 'bulk' || command === 'discover' || command === 'browser-plan' || command === 'duet') {
     const queries=[...new Set((values.query||[]).map(x=>x.trim()))];
+    if(values.creator!==undefined){
+      if(!/^[a-z0-9_][a-z0-9_.]{0,23}$/i.test(values.creator)||!['bulk','discover'].includes(command)||values.sources!=='tiktok'||queries.length)throw Error('use --creator HANDLE with --sources tiktok instead of --query');
+      queries.push('@'+values.creator);
+    }
     if((!queries.length&&!(command==='bulk'&&(values.file||values.url?.length)))||queries.length>8||queries.some(q=>!q||q.length>250||/[\r\n]/.test(q))) throw Error('supply one to eight one-line --query options of up to 250 characters');
     const sources = values.sources==='all' ? Object.keys(catalog) : values.sources ? [...new Set(values.sources.split(',').map(x => x.trim()))] : core;
     if (sources.some(s => !Object.hasOwn(catalog, s))) throw Error('unknown source');
@@ -459,7 +494,7 @@ async function main() {
         ...(values.since ? {after:values.since} : {}), ...(values.until ? {before:values.until} : {})}));
       return json(queries.length===1 ? rows(queries[0]) : queries.map(query=>({query,rows:rows(query)})));
     }
-    const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,actor:values.actor,tag:values.tag,subreddit:values.subreddit};
+    const opts={limit:number(values.limit,10,25),pages:number(values.pages,2,5),since:values.since,until:values.until,days,creator:values.creator,actor:values.actor,tag:values.tag,subreddit:values.subreddit};
     if(command==='bulk') {
       if(values.remote||values.whisper||values.checkpoint||values.seconds)throw Error('bulk is direct-only; use transcripts for checkpointed jobs');
       if(!/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/.test(values.language))throw Error('invalid language');
@@ -494,5 +529,5 @@ async function main() {
   if (command === 'hn-comments' && /^\d{1,12}$/.test(values.id || '')) return json(await native.hnCommentTree(values.id, { ...cfg, includeComments: true, max: number(values.limit, 20, 50) }));
   throw Error('unknown command or missing arguments; see --help');
 }
-module.exports = { batch, discover, slides, comments, bulk, tiktokCaption };
+module.exports = { batch, discover, slides, comments, bulk, tiktokCaption, creatorDiscovery };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
