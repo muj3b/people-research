@@ -147,3 +147,29 @@ test('Reject one bad TikTok without trying alternate readers or deferring the ne
   const result=await tiktokCaption({},'en',async()=>({transcript:'words',language:'en'}));
   assert.equal(result.visibility,'unknown');
 });
+
+const {channelFeed}=require('../scripts/public-sources');
+const {dailyCaptions}=require('../scripts/people-research');
+test('Telegram channel reader rejects unrelated and invite links and deduplicates',async()=>{
+  const block=who=>'<div data-post="'+who+'/42"><div class="tgme_widget_message_text js-message_text">Public &amp; open</div><time datetime="2026-12-01T05:00:00Z"></time></div>';
+  const r=await channelFeed('telegram','sample','open',{fetchImpl:async(url,opts)=>{
+    assert.equal(url,'https://t.me/s/sample?q=open');assert.equal(opts.credentials,'omit');return new Response(block('other')+block('sample')+block('sample'));
+  }});
+  assert.equal(r.candidates.length,1);assert.equal(r.candidates[0].url,'https://t.me/sample/42');assert.equal(r.candidates[0].text,'Public & open');
+  await assert.rejects(channelFeed('telegram','+invite','',{}));
+});
+test('YouTube public Atom feed is scoped to the channel, not a transcript',async()=>{
+  const r=await channelFeed('youtube','UCabcdefghijklmnopqrstuv','libraries',{since:'2026-01-01',fetchImpl:async()=>new Response('<feed><entry><title>Libraries</title><link href="https://www.youtube.com/watch?v=4klH63b-vKU"/><published>2026-12-01</published></entry></feed>')});
+  assert.equal(r.candidates.length,1);assert.equal(r.candidates[0].title,'Libraries');
+});
+test('Dailymotion reports empty, denied and unverified track hosts without media requests',async()=>{
+  for(const [data,code,status] of [[{total:0,list:[]},200,'no_captions'],[{},429,'rate_limited'],[{},403,'blocked'],[{list:[{language:'en',url:'https://other.example/cue.vtt'}]},200,'unavailable']]){
+    let calls=0;
+    const r=await dailyCaptions({key:'dailymotion:x123'},'en',{minDelayMs:0,fetchImpl:async()=>{calls++;return Response.json(data,{status:code})}});
+    assert.equal(r.status,status);assert.equal(calls,1);
+  }
+});
+test('Dailymotion handles SRT cue times without returning temporary caption URLs',async()=>{
+  const r=await dailyCaptions({key:'dailymotion:x123'},'en',{minDelayMs:0,fetchImpl:async url=>url.includes('subtitles?')?Response.json({list:[{language:'en',url:'https://www.dailymotion.com/test.srt'}]}):new Response('1\n00:00:01,000 --> 00:00:02,500\nHello\n')});
+  assert.equal(r.text,'Hello');assert.equal(r.segments[0].end,2.5);assert(!JSON.stringify(r).includes('test.srt'));
+});
