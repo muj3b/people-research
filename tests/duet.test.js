@@ -173,3 +173,22 @@ test('Dailymotion handles SRT cue times without returning temporary caption URLs
   const r=await dailyCaptions({key:'dailymotion:x123'},'en',{minDelayMs:0,fetchImpl:async url=>url.includes('subtitles?')?Response.json({list:[{language:'en',url:'https://www.dailymotion.com/test.srt'}]}):new Response('1\n00:00:01,000 --> 00:00:02,500\nHello\n')});
   assert.equal(r.text,'Hello');assert.equal(r.segments[0].end,2.5);assert(!JSON.stringify(r).includes('test.srt'));
 });
+
+test('Telegram filters the window before limiting newest matching messages',async()=>{
+  const html=Array.from({length:10},(_,i)=>'<div data-post="sample/'+(i+1)+'"><div class="tgme_widget_message_text">new&nbsp;update</div><time datetime="2026-01-'+String(i+1).padStart(2,'0')+'T18:00:00Z"></time></div>').join('');
+  const r=await channelFeed('telegram','sample','new update',{since:'2026-01-06',until:'2026-01-09',limit:3,minDelayMs:0,fetchImpl:async()=>new Response(html)});
+  assert.deepEqual(r.candidates.map(x=>x.id),['sample/9','sample/8','sample/7']);assert.equal(r.candidates[0].text,'new update');
+});
+const {posts}=require('../scripts/people-research');
+test('Direct post reads verify identity, strip input parameters, deduplicate and stop at denial',async()=>{
+  const seen=[];
+  const rows=await posts(['https://dev.to/a/story?tracking=1','https://dev.to/a/story','https://dev.to/a/mismatch','https://dev.to/a/blocked','https://dev.to/a/after'],10,{minDelayMs:0,fetchImpl:async url=>{
+    seen.push(url);return url.endsWith('/blocked')?new Response('no',{status:403}):Response.json({url:'https://dev.to/a/story',body_markdown:'actual text'});
+  }});
+  assert.equal(seen.length,3);assert.equal(seen[0],'https://dev.to/api/articles/a/story');assert.equal(rows[1].duplicateOf,0);
+  assert.deepEqual(rows.map(x=>x.status),['retrieved','retrieved','unavailable','blocked','deferred']);
+});
+test('Bluesky checks DID and exact post URI; private and removed posts are not evidence',async()=>{
+  const rows=await posts(['https://bsky.app/profile/demo.example/post/abc','https://mastodon.social/@demo/123','https://lemmy.world/post/321'],10,{minDelayMs:0,fetchImpl:async url=>Response.json(url.includes('getProfile')?{did:'did:plc:abc',handle:'demo.example'}:url.includes('getPosts')?{posts:[{author:{did:'did:plc:abc'},uri:'at://did:plc:abc/app.bsky.feed.post/abc',record:{text:'post'}}]}:url.includes('lemmy')?{post_view:{post:{id:321,removed:true,body:'removed'}}}:{visibility:'private',url:'https://mastodon.social/@demo/123',content:'private'})});
+  assert.equal(rows[0].evidence.text,'post');assert(!rows[1].evidence&&!rows[2].evidence);
+});
