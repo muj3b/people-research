@@ -26,7 +26,7 @@ async function github(query,cfg) {
 }
 async function dailymotion(query,cfg) {
   const page=cfg.page||1, limit=cfg.limit||10;
-  const params=new URLSearchParams({search:query,fields:'id,title,created_time',sort:'recent',limit:String(limit),page:String(page)});
+  const params=new URLSearchParams({search:query,fields:'id,title,created_time',sort:'relevance',limit:String(limit),page:String(page)});
   if(cfg.since) params.set('created_after',String(Math.floor(Date.parse(cfg.since)/1000)-1));
   if(cfg.until) params.set('created_before',String(Math.floor(Date.parse(cfg.until)/1000)+86400));
   const r=await extra.request('https://api.dailymotion.com/videos?'+params,cfg);
