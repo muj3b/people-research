@@ -136,3 +136,14 @@ test('TikTok creator discovery checks privacy, attribution, exact string IDs and
   assert(!JSON.stringify(r).includes('not-for-output'));
   await assert.rejects(creatorDiscovery('bad/handle'));
 });
+
+test('Reject one bad TikTok without trying alternate readers or deferring the next',async()=>{
+  const {batch}=require('../scripts/people-research');
+  const rows=await batch(['https://www.tiktok.com/@demo/video/7123456789012345678','https://www.tiktok.com/@demo/video/7123456789012345679'],{limit:2,language:'en',stopOnGate:true},{
+    tiktokCaption:async t=>t.index===0?{status:'rejected',error:'video_identity_or_visibility_mismatch'}:{status:'ok',text:'valid'},
+    captions:async()=>{throw Error('unexpected fallback')}
+  });
+  assert.deepEqual(rows.map(r=>r.status),['rejected','ok']);
+  const result=await tiktokCaption({},'en',async()=>({transcript:'words',language:'en'}));
+  assert.equal(result.visibility,'unknown');
+});
