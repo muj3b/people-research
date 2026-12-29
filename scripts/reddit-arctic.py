@@ -36,7 +36,7 @@ Hard limits of this backend (do not work around by guessing):
     https://www.reddit.com/r/<sub>/comments/<id>/ (slug omitted, still valid).
   * No uptime guarantee (project's own words). On 422/5xx, wait and retry once.
 
-Polite by default: ~1 request per second, up to 3 attempts with exponential backoff on 429/422/5xx/disconnect. On repeated 422, fall back to Redlib global search (safereddit.com/search) and hydrate via Arctic ids/comments.
+Archive-only leads, not live Reddit. Use only where explicitly permitted; stop on denial or throttling.
 """
 import json
 import re
@@ -69,8 +69,7 @@ def _get(path, params):
     req = urllib.request.Request(url, headers=UA)
     # Retry up to 3x with exponential backoff on 422/disconnect/5xx (2026-11-04:
     # Arctic posts-query is flaky/overloaded, not deterministically dead).
-    # On repeated 422, callers should fall back to Redlib global search
-    # (safereddit.com/search) and hydrate threads via Arctic ids/comments.
+    # Stop on repeated errors; never switch to a mirror.
     last_err = None
     for attempt in range(3):
         try:
@@ -80,7 +79,7 @@ def _get(path, params):
                 return json.load(r)
         except urllib.error.HTTPError as e:
             body = e.read(400).decode("utf-8", "replace")
-            if e.code in (429, 422, 500, 502, 503, 504) and attempt < 2:
+            if e.code in (422, 500, 502, 503, 504) and attempt < 2:
                 time.sleep(5 * (2 ** attempt))
                 continue
             last_err = f"HTTP {e.code}: {body[:200]}"
