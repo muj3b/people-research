@@ -295,7 +295,7 @@ function postReader(host,path,opts) {
     return {status:r.status,evidence:{...entry,url:'https://'+host+path,provenance:route}};
   }});
   let m;
-  if(host==='dev.to'&&/^\/[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(path))return build('devto_public','https://dev.to/api/articles'+path,x=>same(x.url)&&{title:x.title,text:x.body_markdown||extra.text(x.body_html),author:x.user?.username,date:x.published_at});
+  if(host==='dev.to'&&/^\/[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(path))return build('devto_public','https://dev.to/api/articles'+path,x=>same(x.url)&&{articleId:x.id,title:x.title,text:x.body_markdown||extra.text(x.body_html),author:x.user?.username,date:x.published_at});
   if(host==='mastodon.social'&&(m=path.match(/^\/@[a-z0-9_]+\/(\d+)$/i)))return build('mastodon_public','https://mastodon.social/api/v1/statuses/'+m[1],x=>x.visibility==='public'&&!x.reblog&&same(x.url)&&{text:extra.text(x.content),author:x.account?.acct,date:x.created_at});
   if(host==='lemmy.world'&&(m=path.match(/^\/post\/(\d+)$/)))return build('lemmy_public','https://lemmy.world/api/v3/post?id='+m[1],x=>{
     const p=x.post_view?.post;
@@ -314,7 +314,7 @@ function postReader(host,path,opts) {
       if(!r.ok)return r;
       const post=r.data.posts?.find(p=>p.uri===uri&&p.author?.did===did);
       if(!post?.record?.text?.trim())return {status:r.status,error:'unverified_or_empty_public_post'};
-      return {status:r.status,evidence:{text:post.record.text,author:handle,date:post.record.createdAt,url:'https://bsky.app'+path,provenance:'bluesky_public'}};
+      return {status:r.status,evidence:{uri,text:post.record.text,author:handle,date:post.record.createdAt,url:'https://bsky.app'+path,provenance:'bluesky_public'}};
     }
   };
   return null;
@@ -348,7 +348,59 @@ async function posts(inputs, limit, opts=cfg) {
   }
   return out;
 }
-async function comments(inputs, cap) {
+async function publicReplies(reader,cap,opts){
+  const source=reader.route.replace(/_public$/,''), path=reader.id;
+  const result={source,comments:[],commentCount:0,partial:true};
+  const fail=r=>({...result,status:r.status===429?'rate_limited':[401,403].includes(r.status)||r.retrievalStatus==='blocked'?'blocked':'unavailable',error:r.error||'public_reply_list_unavailable'});
+  const original=await reader.get();
+  if(!original.evidence)return fail(original);
+  const seen=new Set();
+  function add(url,text,date,author){
+    if(!url||typeof text!=='string'||!text.trim()||seen.has(url)||seen.size>=cap)return;
+    seen.add(url);result.comments.push({url,text,date:extra.dateValue(date),author});
+  }
+  let r;
+  if(source==='github'){
+    const [,owner,repo,,id]=path.split('/');
+    const base='https://api.github.com/repos/'+owner+'/'+repo+'/issues/'+id;
+    r=await extra.request(base+'/comments?per_page='+cap,opts);
+    if(!r.ok||!Array.isArray(r.data))return fail(r);
+    for(const x of r.data)if(x.issue_url===base&&Number.isSafeInteger(x.id))add(original.evidence.url+'#issuecomment-'+x.id,x.body,x.created_at,x.user?.login);
+  }else if(source==='lemmy'){
+    const id=path.split('/').pop();
+    r=await extra.request('https://lemmy.world/api/v3/comment/list?post_id='+id+'&limit='+cap+'&sort=Top',opts);
+    if(!r.ok||!Array.isArray(r.data.comments))return fail(r);
+    for(const view of r.data.comments){const c=view.comment;
+      if(c&&!c.removed&&!c.deleted&&String(c.post_id)===id&&Number.isSafeInteger(c.id))add('https://lemmy.world/comment/'+c.id,c.content,c.published,view.creator?.name);
+    }
+  }else if(source==='mastodon'){
+    const id=path.split('/').pop();
+    r=await extra.request('https://mastodon.social/api/v1/statuses/'+id+'/context',opts);
+    if(!r.ok||!Array.isArray(r.data.descendants))return fail(r);
+    for(const x of r.data.descendants)if(x.visibility==='public'&&!x.reblog&&x.in_reply_to_id===id&&/^https:\/\/[\w.-]+\//.test(x.url))add(x.url,extra.text(x.content),x.created_at,x.account?.acct);
+  }else if(source==='bluesky'){
+    const uri=original.evidence.uri;
+    r=await extra.request('https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=1&parentHeight=0&uri='+encodeURIComponent(uri),opts);
+    if(!r.ok||r.data.thread?.post?.uri!==uri||!Array.isArray(r.data.thread?.replies))return fail(r);
+    for(const item of r.data.thread.replies){const p=item.post;
+      const m=p?.uri?.match(/^at:\/\/(did:(?:plc|web):[\w.:%-]+)\/app\.bsky\.feed\.post\/([a-z0-9]+)$/i);
+      if(m&&m[1]===p.author?.did&&p.record?.reply?.parent?.uri===uri)add('https://bsky.app/profile/'+m[1]+'/post/'+m[2],p.record.text,p.record.createdAt,p.author.handle);
+    }
+  }else if(source==='devto'){
+    const id=original.evidence.articleId;
+    if(!Number.isSafeInteger(id))return fail({error:'missing_article_id'});
+    r=await extra.request('https://dev.to/api/comments?a_id='+id,opts);
+    if(!r.ok||!Array.isArray(r.data))return fail(r);
+    const queue=r.data.slice();
+    for(let i=0;i<queue.length&&i<250&&seen.size<cap;i++){
+      const c=queue[i];if(!c)continue;
+      if(/^[a-z0-9]+$/i.test(c.id_code||'')&&/^[\w-]+$/.test(c.user?.username||''))add('https://dev.to/'+c.user.username+'/comment/'+c.id_code,extra.text(c.body_html),c.created_at,c.user.username);
+      if(Array.isArray(c.children))queue.push(...c.children.slice(0,250));
+    }
+  }
+  return {...result,status:seen.size?'retrieved':'empty',commentCount:seen.size};
+}
+async function comments(inputs, cap, opts=cfg) {
   const seen = new Map(), out = [], deferred = new Set();
   for (let i = 0; i < inputs.length; i++) {
     const raw = typeof inputs[i] === 'string' ? inputs[i] : inputs[i]?.url;
@@ -357,14 +409,18 @@ async function comments(inputs, cap) {
     if (u.protocol !== 'https:' || u.username || u.password || u.port) { out.push({ index: i, status: 'rejected' }); continue; }
     const v = remote.validate(raw);
     const hnId = u.hostname === 'news.ycombinator.com' && u.pathname === '/item' ? u.searchParams.get('id') : '';
-    const source = /^\d{1,12}$/.test(hnId || '') ? 'hackernews' : v.ok && v.platform === 'youtube' ? 'youtube' : null;
+    const reader=postReader(u.hostname.replace(/^www\./,''),u.pathname.replace(/\/$/,''),opts);
+    const source = reader ? reader.route : /^\d{1,12}$/.test(hnId || '') ? 'hackernews' : v.ok && v.platform === 'youtube' ? 'youtube' : null;
     if (!source) { out.push({ index: i, status: 'browser_required', host: u.hostname }); continue; }
-    const key = source === 'youtube' ? v.key : 'hn:' + hnId;
+    const key = reader ? reader.route+':'+reader.id : source === 'youtube' ? v.key : 'hn:' + hnId;
     if (seen.has(key)) { const j = seen.get(key); out.push({ ...out[j], index: i, duplicateOf: j }); continue; }
     if (seen.size >= 10 || deferred.has(source)) { out.push({ index: i, status: 'deferred', source }); continue; }
     seen.set(key, i);
     let result;
-    if (source === 'hackernews') {
+    if(reader){
+      try{result=await publicReplies(reader,cap,opts)}catch{result={status:'unavailable',error:'public_reply_list_unavailable'}}
+      if(['blocked','rate_limited'].includes(result.status))deferred.add(source);
+    } else if (source === 'hackernews') {
       const r = await native.hnCommentTree(hnId, { ...cfg, includeComments: true, max: cap });
       if (r.errors.some(x => x.status === 429)) deferred.add(source);
       result = { source, status: r.commentCount ? 'retrieved' : r.errors.length ? 'unavailable' : 'empty', ...r };
