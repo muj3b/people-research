@@ -48,7 +48,8 @@ async function inspect(t, cfg) {
 }
 async function trends({ queries = [], inputs = [], since, until, days = 7, sort = 'newest', limit = 12, seconds = 45, clock = new Date(), cfg = {} } = {}, { search = native.tiktokSearch, read = inspect } = {}) {
   const asOf = new Date(clock).toISOString();
-  if (!since) since = new Date(Date.parse(asOf.slice(0, 10)) - (days - 1) * DAY).toISOString().slice(0, 10);
+  if (until != null && day(until) === null) throw Error('use a valid UTC date window: YYYY-MM-DD, since <= until');
+  if (!since) since = new Date(Date.parse(until || asOf.slice(0, 10)) - (days - 1) * DAY).toISOString().slice(0, 10);
   until ||= asOf.slice(0, 10);
   if (day(since) === null || day(until) === null || since > until) throw Error('use a valid UTC date window: YYYY-MM-DD, since <= until');
   if (!SORTS.includes(sort)) throw Error('--sort must be newest, likes, or views');

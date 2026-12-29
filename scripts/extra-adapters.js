@@ -27,7 +27,7 @@ function candidate(source, raw){
   return out;
 }
 function filterWindow(rows,cfg={}){
-  const since=Date.parse(windowStart(cfg)),until=cfg.until?Date.parse(cfg.until):Infinity;
+  const since=Date.parse(windowStart(cfg)),until=cfg.until?Date.parse(cfg.until)+(/^\d{4}-\d{2}-\d{2}$/.test(cfg.until)?86399999:0):Infinity;
   return rows.filter(x=>!x.date || (Date.parse(x.date)>=since && Date.parse(x.date)<=until));
 }
 function errorResult(error,status=0){return {ok:false,status,retrievalStatus:status===429?'rate_limited':status===401||status===403?'blocked':status===404?'unavailable':'upstream_error',error,candidates:[],cursor:null,hasMore:false};}
@@ -46,7 +46,7 @@ async function request(url,cfg={},kind='json'){
     const {response,body}=result;
     if(response.url&&new URL(response.url).origin!==u.origin)return errorResult('unexpected_redirect_rejected',response.status);
     const wait=retryAfter(response.headers?.get?.('retry-after'));
-    if(!response.ok){let providerError='';try{providerError=JSON.parse(body)?.error||'';}catch(_){}const err=errorResult(/timeout/i.test(providerError)?'upstream_timeout':'http_'+response.status,response.status);if(wait)err.retryAfterMs=wait;return err;}
+    if(!response.ok){if(response.status===403&&u.hostname==='api.github.com'&&body.includes('GitHub access to this repository is not enabled for this session'))return errorResult('host_repository_permission_required',403);let providerError='';try{providerError=JSON.parse(body)?.error||'';}catch(_){}const err=errorResult(/timeout/i.test(providerError)?'upstream_timeout':'http_'+response.status,response.status);if(wait)err.retryAfterMs=wait;return err;}
     if(!body.trim())return errorResult('empty_response',response.status);
     if(/<html[\s>]/i.test(body) && (/<(?:title|h1)[^>]*>[^<]{0,100}(?:access denied|just a moment|verify you are human|checking your browser|security verification|captcha)[^<]*<\//i.test(body)||/<(?:form|div)\b[^>]*(?:id|class)=["'](?:cf-challenge|challenge-form|captcha-container|px-captcha)\b/i.test(body)))return {...errorResult('challenge_page',response.status),retrievalStatus:'blocked'};
     if(kind==='text')return {ok:true,status:response.status,body};
@@ -100,7 +100,7 @@ async function lemmySearch(query,cfg={}){
 }
 async function stackSearch(query,cfg={}){
   const p=new URLSearchParams({site:cfg.site||'stackoverflow',q:query,sort:'creation',order:'desc',filter:'withbody',pagesize:String(Math.max(1,Math.min(100,cfg.limit||30))),page:String(Math.max(1,cfg.page||1)),fromdate:String(Math.floor(Date.parse(windowStart(cfg))/1000))});
-  if(cfg.until)p.set('todate',String(Math.floor(Date.parse(cfg.until)/1000)));
+  if(cfg.until)p.set('todate',String(Math.floor(Date.parse(cfg.until)/1000)+(/^\d{4}-\d{2}-\d{2}$/.test(cfg.until)?86399:0)));
   if(cfg.authorId)return errorResult('use_native_user_questions_endpoint_for_stack_author_filter');
   const r=await request('https://api.stackexchange.com/2.3/search/advanced?'+p,cfg);if(!r.ok)return r;
   if(r.data.error_id)return errorResult('stack_'+r.data.error_name,r.status);
