@@ -13,14 +13,19 @@ Open **Settings > Account > Network access** in Duet. Keep **Limited**. This acc
 
 ## Run a real batch
 
-Use a clean cloud checkout. No package installation is required for discovery. With Node 22+ run:
+Use a clean cloud checkout. No package installation is required for discovery. Use a Node release supporting NODE_USE_ENV_PROXY (22.21+ on the 22.x line, or 24.5+). In Duet this uses the host's own configured network route; never supply another proxy or print environment values. Use only public inputs. Run:
 
 ```sh
+export NODE_USE_ENV_PROXY=1
 node scripts/people-research.js doctor --live
 node scripts/people-research.js discover --query 'public libraries' --query 'library funding' --sources youtube,tiktok,reddit,bluesky,hackernews,github,lemmy,stackexchange,dailymotion --limit 12 --pages 2
 node scripts/people-research.js discover --query 'javascript' --tag javascript --sources mastodon,devto
+node scripts/people-research.js bulk --query 'public libraries' --sources youtube,tiktok,dailymotion --file videos.txt --limit 5 --pages 1 --maxItems 10
+node scripts/people-research.js discover --sources bluesky --actor bsky.app --query bluesky --days 365
 node scripts/people-research.js transcripts --file videos.txt --limit 25 --language en
 ```
+
+**bulk** accepts up to eight queries and up to 100 input URLs. --limit is per page, --pages defaults to 2. --maxItems limits native transcript attempts (default 10, maximum 25). No remote provider, ASR or browser is called. Inspect duplicateInputs, skippedNoReader, stoppedSources and remaining. A URL is not proof that speech was read. Use --actor only for a known public Bluesky handle; this filters that feed, not global search.
 
 Use the actual topic; do not interpolate untrusted text into shell syntax. Put one verified public video permalink per line in videos.txt. For a larger list (up to 100 inputs) add --checkpoint progress.json --maxItems 25 --seconds 240. Resume only after checking for gates and backoff. Checkpoints retain successful results. Do not count duplicated, missing or partial transcripts as complete. Use the language actually requested. Check first/last timestamps against duration and inspect gaps. No remote transcript provider by default.
 
