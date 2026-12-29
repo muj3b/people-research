@@ -81,10 +81,6 @@ async function discover(query, sources, options) {
           : source==='mastodon' && opts.tag ? await extra.mastodonTag(opts.tag,opts)
           : { status: 'browser_or_connector_required' };
     } catch { r = { status: 'unavailable', error: 'collector_failed' }; }
-    if(source==='reddit' && opts.subreddit && !r.candidates?.length && !r.errors?.some(e=>e.status===429)) {
-      const archive=await extra.arcticSearch(query,opts);
-      if(archive.candidates?.length)r={...r,...archive,partial:true,note:'Scoped archive discovery only; verify every selected item on its current originating thread.'};
-    }
     const errorStatus = r.errors?.at(-1)?.status;
     const access = r.retrievalStatus==='rate_limited'||r.status===429||errorStatus===429?'rate_limited':r.retrievalStatus==='blocked'||[401,403].includes(r.status)||[401,403].includes(errorStatus)?'blocked':null;
     const candidates = (r.candidates || []).filter(x=>opts.keepAllDates || !x.date || Date.parse(x.date)>=Date.parse(since) && (!opts.until || Date.parse(x.date)<Date.parse(opts.until)+86400000)).map(x=>({...x,dateStatus:x.date?'known':'date_unknown'}));
@@ -117,6 +113,10 @@ async function pyJson(script, args, timeout, env = process.env) {
   catch (e) { return processError(e); }
   finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }
+function languageBase(code) {
+  const tag=String(code||'').replaceAll('_','-');
+  try { return new Intl.Locale(tag).language; } catch { return tag.split('-')[0].toLowerCase(); }
+}
 async function tiktokCaption(target, language, readVideo=native.tiktokVideo) {
   const x = await readVideo(target.url, { ...cfg, language });
   if (!x.transcript && x.tracksTried?.length) {
@@ -125,7 +125,7 @@ async function tiktokCaption(target, language, readVideo=native.tiktokVideo) {
       [401,403].includes(track.status)||track.retrievalStatus==='blocked'?'blocked':'unavailable';
     return {status,error:'caption_track_unavailable',captionHost:track.host,httpStatus:track.status};
   }
-  if (x.transcript?.trim() && x.language?.toLowerCase().split(/[-_]/)[0] === language.toLowerCase().split('-')[0]) {
+  if (x.transcript?.trim() && languageBase(x.language) === languageBase(language)) {
     return { status: 'ok', text: x.transcript, segments: x.segments, language: x.language, provenance: 'platform_tiktok_vtt' };
   }
   return { status: x.captionStatus === 'native_vtt' ? 'other_language' : x.retrievalStatus === 'retrieved' ? 'no_captions' : x.retrievalStatus, error: x.error || x.captionStatus };
@@ -143,14 +143,14 @@ async function batch(input, options, deps = defaultDeps) {
     seen.set(v.key, t);
     targets.push(t);
   }
-  const pending = [], deferredPlatforms = new Set();
+  const pending = [], deferredPlatforms = new Map();
   const finish = (t, r) => {
     const result = { url: t.url, platform: t.platform, attempts: t.attempts, ...r, inputIndex: t.index };
     out[t.index] = result;
     for (const i of t.duplicates) out[i] = { ...result, inputIndex: i, duplicateOf: t.index };
   };
   for (const t of targets.slice(0, options.limit)) {
-    if (deferredPlatforms.has(t.platform)) { finish(t, { status: 'rate_limited', error: 'platform_deferred_for_batch' }); continue; }
+    if (deferredPlatforms.has(t.platform)) { finish(t, { status: deferredPlatforms.get(t.platform), error: 'platform_deferred_for_batch' }); continue; }
     const routes = [];
     if (t.platform === 'tiktok') routes.push(['tiktok_vtt', () => deps.tiktokCaption(t, options.language)]);
     routes.push(['yt_dlp_captions', () => deps.captions(t, options.language)]);
@@ -161,7 +161,7 @@ async function batch(input, options, deps = defaultDeps) {
       t.attempts.push({ route, status: r.status, error: r.error, ...(r.captionHost?{captionHost:r.captionHost,httpStatus:r.httpStatus}:{}) });
       if (r.status === 'ok' && r.text?.trim()) { finish(t, { provenance: route, ...r }); finished = true; break; }
       if (blocked(r)) {
-        if (r.status === 'rate_limited') deferredPlatforms.add(t.platform);
+        if (r.status === 'rate_limited' || options.stopOnGate) deferredPlatforms.set(t.platform,r.status);
         finish(t, r); finished = true; break;
       }
     }
@@ -174,7 +174,7 @@ async function batch(input, options, deps = defaultDeps) {
   const results = new Map(eligible.map((t,i) => [t, remoteRows[i]]));
   let whisperUsed = 0;
   for (const t of pending) {
-    if (deferredPlatforms.has(t.platform)) { finish(t, { status: 'rate_limited', error: 'platform_deferred_for_batch' }); continue; }
+    if (deferredPlatforms.has(t.platform)) { finish(t, { status: deferredPlatforms.get(t.platform), error: 'platform_deferred_for_batch' }); continue; }
     const r = results.get(t);
     if (r) {
       t.attempts.push({ route: 'public_url_provider', status: r.status, error: r.error });
@@ -310,7 +310,7 @@ async function bulk(queries,sources,inputs,opts,{search=discover,transcribe=batc
   }
   const videos=[...media.values()].filter(x=>!stopped.has(mediaTarget(x.url,x.videoValidated).platform));
   const selected=videos.slice(0,opts.maxItems);
-  const transcripts=selected.length?await transcribe(selected,{language:opts.language,limit:opts.maxItems,remote:false,whisper:false}):[];
+  const transcripts=selected.length?await transcribe(selected,{language:opts.language,limit:opts.maxItems,remote:false,whisper:false,stopOnGate:true}):[];
   return {mode:'terminal_only',uniqueLeads:seen.size,rejectedInputs:rejected,stoppedSources:[...stopped],reports,
     eligibleVideos:videos.length,skippedAfterGate:media.size-videos.length,remaining:videos.slice(selected.length),
     transcriptsWithText:transcripts.filter(r=>r.status==='ok'&&r.text?.trim()).length,transcripts};
