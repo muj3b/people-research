@@ -9,7 +9,7 @@ test('Duet: whole catalog offline, no implied access',()=>{
   const q = run('--query','cats & dogs','--sources','all','--since','2026-01-01');
   assert.deepEqual(q.rows.map(x=>x.source),Object.keys(catalog));
   assert.equal(q.since,'2026-01-01');
-  assert(q.rows.every(x=>x.status==='untested' && x.operatorFallback.length && x.verify));
+  assert(q.rows.filter(x=>x.source!=='reddit').every(x=>x.status==='untested' && x.operatorFallback.length && x.verify));
   assert(q.rows[0].open.endsWith('cats%20%26%20dogs'));
   assert(q.rows.find(x=>x.source==='tiktok').operatorFallback.some(s=>s.includes('inurl:photo')));
 });
@@ -37,8 +37,9 @@ test('YouTube public discovery: stop on 429, challenge, or unknown markup',async
 });
 test('Duet domain filters are separate from unsupported inline operators',()=>{
   const {rows}=run('--query','public libraries','--sources','linkedin,reddit,threads,web');
-  assert.deepEqual(rows.map(x=>x.webSearch.domains),[['linkedin.com'],['reddit.com'],['threads.com','threads.net'],[]]);
-  assert(rows.every(x=>x.webSearch.query==='public libraries'));
+  assert.deepEqual(rows.map(x=>x.webSearch?.domains),[['linkedin.com'],undefined,['threads.com','threads.net'],[]]);
+  assert.equal(rows[1].status,'approval_required');assert.equal(rows[1].open,null);assert.deepEqual(rows[1].operatorFallback,[]);
+  assert(rows.filter(x=>x.source!=='reddit').every(x=>x.webSearch.query==='public libraries'));
 });
 test('Duet uses the historical end date as its lookback anchor',()=>{
   const q=run('--query','libraries','--until','2026-01-15');
@@ -89,7 +90,7 @@ test('Deep plans preserve both bounds on every route and reject impossible dates
   assert.throws(()=>deep('--until','2026-02-30'));
 });
 
-const {archiveScan,indexSearch,bulk,tiktokCaption}=require('../scripts/people-research');
+const {youtubeArchive,discover,archiveScan,indexSearch,bulk,tiktokCaption}=require('../scripts/people-research');
 const {publicSources}=require('../scripts/public-sources');
 test('TikTok ISO language and blocked track host without URLs',async()=>{
   const ok=await tiktokCaption({},'en',async()=>({transcript:'speech',language:'eng-US',segments:[]}));
@@ -271,4 +272,31 @@ test('index stops after refusal or malformed result and rejects unsupported inpu
     assert.equal(n,1);assert.equal(r.reports[1].status,'deferred');assert.equal(r.reports[0].http,status);
   }
   await assert.rejects(indexSearch('topic',['linkedin']));await assert.rejects(indexSearch('a@example.org',['x']));
+});
+
+test('exact video lookup filters by ID only and distinguishes missing IDs',async()=>{
+  const r=await youtubeArchive(['https://youtu.be/abcdefghij0?t=12','https://www.youtube.com/shorts/abcdefghij0','https://www.youtube.com/watch?v=abcdefghij1'],undefined,fakeCloud(async url=>{
+    const u=new URL(url);assert.equal(u.origin,'https://datasets-server.huggingface.co');assert.equal(u.searchParams.get('length'),'2');assert.equal(u.searchParams.get('where'),`"id"='abcdefghij0' OR "id"='abcdefghij1'`);
+    return Response.json({rows:[archiveEntry(9)],num_rows_total:1});
+  }));
+  assert.deepEqual(r.notInViewer,['abcdefghij1']);assert.equal(r.matches.length,1);assert.equal(r.verifiedOriginals,0);
+});
+test('video lookup rejects lookalikes, ambiguous IDs and wildcard terms',async()=>{
+  for(const x of ['https://youtu.be.evil.example/abcdefghij0','https://www.youtube.com/watch?v=abcdefghij0&v=abcdefghij1','bad'])await assert.rejects(youtubeArchive([x]));
+  for(const x of ['ab%','ab_',"a'b"])await assert.rejects(youtubeArchive([],x));
+});
+test('video filter never counts excluded or duplicated rows as reads',async()=>{
+  const bad=archiveEntry(7);bad.row.id='abcdefghij1';bad.row.metadata.license='unknown';
+  const r=await youtubeArchive([],'Libraries',{limit:3,...fakeCloud(async()=>Response.json({rows:[archiveEntry(1),archiveEntry(1),bad],num_rows_total:4}))});
+  assert.equal(r.nextOffset,3);assert.equal(r.matches[0].mentions,1);assert.deepEqual(r.excluded.map(e=>e.reason),['duplicate','license']);
+});
+test('video filter never treats a 429 or wrong ID as no hits',async()=>{
+  let calls=0;const r=await youtubeArchive(['abcdefghij1'],undefined,fakeCloud(async()=>{calls++;return new Response('',{status:429})}));
+  assert.equal(calls,1);assert.equal(r.status,'rate_limited');assert.equal(r.notInViewer,undefined);
+  const wrong=await youtubeArchive(['abcdefghij1'],undefined,fakeCloud(async()=>Response.json({rows:[archiveEntry(0)],num_rows_total:1})));
+  assert.equal(wrong.status,'invalid_response');assert.deepEqual(wrong.matches,[]);
+});
+test('Reddit discovery makes zero requests and reports approval, not empty results',async()=>{
+  let calls=0;const r=await discover('libraries',['reddit'],fakeCloud(async()=>{calls++;return new Response('')}));
+  assert.equal(calls,0);assert.equal(r.reddit.coverage,'blocked');assert.equal(r.reddit.error,'reddit_approval_required');assert.deepEqual(r.reddit.fallback.indexQueries,[]);
 });
