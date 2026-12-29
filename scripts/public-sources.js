@@ -13,6 +13,19 @@ async function github(query,cfg) {
   const rows = r.data.items.filter(x=>/^https:\/\/github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+$/.test(x.html_url||'')).map(x=>({...row('github',x.id,x.html_url,x.created_at,x.title,x.body,x.user?.login),updatedAt:x.updated_at}));
   return result(r,rows,r.data.items.length===cfg.limit && (cfg.page||1)*cfg.limit<Math.min(r.data.total_count||0,1000)?(cfg.page||1)+1:null,r.data.incomplete_results?'GitHub response incomplete':undefined);
 }
+async function dailymotion(query,cfg) {
+  const page=cfg.page||1, limit=cfg.limit||10;
+  const params=new URLSearchParams({search:query,fields:'id,title,created_time',sort:'recent',limit:String(limit),page:String(page)});
+  if(cfg.since) params.set('created_after',String(Math.floor(Date.parse(cfg.since)/1000)-1));
+  if(cfg.until) params.set('created_before',String(Math.floor(Date.parse(cfg.until)/1000)+86400));
+  const r=await extra.request('https://api.dailymotion.com/videos?'+params,cfg);
+  if(!r.ok)return r;
+  if(!Array.isArray(r.data.list))return {status:r.status,error:'unexpected_dailymotion_shape',candidates:[]};
+  const rows=r.data.list.filter(x=>typeof x?.id==='string'&&/^[a-z0-9]+$/i.test(x.id)&&typeof x.title==='string').slice(0,limit).map(x=>({
+    ...row('dailymotion',x.id,'https://www.dailymotion.com/video/'+x.id,x.created_time,x.title,''),mediaKind:'video'
+  }));
+  return result(r,rows,r.data.has_more?page+1:null,'Public search leads, not speech. Verify the original video and caption track separately.');
+}
 async function devto(query,cfg) {
   const tag=cfg.tag?.toLowerCase();
   if(!tag || !/^[a-z0-9]{1,40}$/.test(tag)) return {status:'browser_or_connector_required',note:'use --tag for the public DEV feed, or index for arbitrary keywords',candidates:[]};
@@ -36,5 +49,5 @@ async function collect(fn,query,cfg) {
   }
   return {...last,candidates,partial:!!(last?.partial||last?.hasMore||last?.error&&candidates.length)};
 }
-const publicSources={github,devto,polymarket,lemmy:extra.lemmySearch,stackexchange:extra.stackSearch,discourse:extra.discourseSearch};
+const publicSources={github,dailymotion,devto,polymarket,lemmy:extra.lemmySearch,stackexchange:extra.stackSearch,discourse:extra.discourseSearch};
 module.exports={publicSources,collect};
